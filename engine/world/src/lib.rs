@@ -16,6 +16,7 @@ mod instance;
 mod keyframes;
 pub use instance::{Checkpoint, Instance};
 mod layout;
+mod packed;
 mod project;
 mod publication;
 mod reconfigure;

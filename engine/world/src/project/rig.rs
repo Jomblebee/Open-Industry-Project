@@ -297,6 +297,21 @@ pub(super) fn assemble(geometry: &Value, params: &Value, row: &mut Value) -> Res
     let params = Param(params);
     let links = geometry["links"].as_array().ok_or("Expected rig links")?;
     let mut fk = links::bind(geometry, links, params)?;
+    // A passive rig with no joints whose links add nothing is never posed
+    // while it runs, so its links stay out of the world. A part with dozens
+    // of piece options then costs what a part with one piece does.
+    if role == "passive"
+        && row["parts"][0].get("ops").is_none()
+        && fk.joints.is_empty()
+        && links.iter().all(|link| bodies::inert(link, params))
+    {
+        row["parts"][0]["rig"] = json!({
+            "kind":role,"params":params.0,"pos":[0,0,0],"fwd":[1,0,0],"rotation":[0,0,0,1],
+            "scale":1,"inclineRad":fk.incline,"links":[],"joints":[],"plan":[],"copies":[],
+            "rays":[],"count":0,"packet":Bodies::default().packet(0, Vec::new())
+        });
+        return Ok(());
+    }
     // A vehicle carries every link with it.
     if row["parts"][0]["ops"]
         .as_array()

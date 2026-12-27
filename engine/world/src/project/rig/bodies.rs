@@ -543,6 +543,23 @@ pub(crate) fn cargo_pieces(geo: &Value, values: &Value) -> Result<Vec<CargoPiece
     Ok(pieces)
 }
 
+/// A link that adds nothing to the contact world: no collider, deck, copy,
+/// sensor, grip or magazine, whatever its pose.
+pub(super) fn inert(link: &Value, params: Param) -> bool {
+    const PARTS: [&str; 8] = [
+        "magazine",
+        "array",
+        "conveys",
+        "loadCell",
+        "grip",
+        "throughDeck",
+        "beam",
+        "zone",
+    ];
+    PARTS.iter().all(|key| link.get(*key).is_none())
+        && matches!(Shape::collider(link, params), Ok(None))
+}
+
 struct Shape {
     half: Vec3,
     cylinder: bool,

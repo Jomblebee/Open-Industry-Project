@@ -363,11 +363,19 @@ impl Assembly {
         Some(())
     }
 
+    // Move the assembled fields into the result. `json!` would copy each one, and on a large
+    // scene that copy took longer than the assembly itself and held two worlds in memory.
     fn finish(mut self, hz: u32) -> Option<Value> {
         self.finish_seams()?;
-        Some(
-            json!({"version":1,"hz":hz,"plc":null,"parts":self.parts,"cargo":self.cargo,"layout":self.layout,"bodyMap":self.bodies}),
-        )
+        let mut world = serde_json::Map::new();
+        world.insert("version".into(), json!(1));
+        world.insert("hz".into(), json!(hz));
+        world.insert("plc".into(), Value::Null);
+        world.insert("parts".into(), Value::Array(self.parts));
+        world.insert("cargo".into(), self.cargo);
+        world.insert("layout".into(), self.layout);
+        world.insert("bodyMap".into(), json!(self.bodies));
+        Some(Value::Object(world))
     }
 }
 
@@ -568,4 +576,26 @@ pub(super) fn compile_with_beds(
         }
     }
     assembly.finish(u32::try_from(request["hz"].as_u64()?).ok()?)
+}
+
+#[cfg(test)]
+mod finish_tests {
+    use super::*;
+
+    // The moved result must be the value, with the key order, that `json!` built from copies.
+    #[test]
+    fn finish_moves_the_same_world_json_built() {
+        let first = json!({"layout":{"bodies":[{"id":1}]},"cargo":{"restitution":0.1,"loadTypes":[]}});
+        let mut assembly = Assembly::new(&first).unwrap();
+        assembly.parts = vec![json!({"id":"a","links":[1,2]}), json!({"id":"b"})];
+        assembly.bodies.insert("a".into(), vec![2, 3]);
+        let mut copy = Assembly::new(&first).unwrap();
+        copy.parts = assembly.parts.clone();
+        copy.bodies = assembly.bodies.clone();
+        copy.finish_seams().unwrap();
+        let built = json!({"version":1,"hz":60,"plc":null,"parts":copy.parts,"cargo":copy.cargo,
+            "layout":copy.layout,"bodyMap":copy.bodies});
+        let moved = assembly.finish(60).unwrap();
+        assert_eq!(serde_json::to_string(&moved).unwrap(), serde_json::to_string(&built).unwrap());
+    }
 }

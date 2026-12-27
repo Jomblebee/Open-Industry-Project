@@ -61,6 +61,13 @@ impl Template {
             .map_err(|err| format!("Invalid OIP binding: {err}"))?;
         let fields = spec["fields"].as_array().ok_or("Missing logic fields")?;
         let words = |name: &str, limit| {
+            // The assembly packs a part type's code once, and each placement's registers (packed.rs).
+            if let Some(text) = spec[name].as_str() {
+                return crate::packed::unpack(text)
+                    .filter(|values| values.len() <= limit)
+                    .map(Vec::into_boxed_slice)
+                    .ok_or_else(|| format!("Invalid logic {name}"));
+            }
             if spec[name]
                 .as_array()
                 .is_none_or(|values| values.len() > limit)

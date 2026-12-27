@@ -419,6 +419,12 @@ fn compiled(
         row["draw"] = script["draw"].take();
     }
     row["declaration"] = declaration(script, &geo)?;
+    // Every placement copies the declaration: keep its logic's code as one string, not a JSON number per word.
+    if let Some(code) = row["declaration"].get_mut("program").and_then(|p| p.get_mut("code"))
+        && let Some(packed) = code.as_array().and_then(|words| crate::packed::pack(words))
+    {
+        *code = packed;
+    }
     if !colors.is_empty() {
         row["declaration"]["colors"] = colors.into();
     }
@@ -500,6 +506,14 @@ fn bind_ops(row: &Value, declaration: &Value, params: &Value) -> Result<Vec<Valu
         }
     }
     let mut ops = oip_components::bind(declaration, &values)?;
+    // Each placement keeps its own registers (its parameters are in them): one string each, not a JSON number per slot.
+    for op in ops.iter_mut().filter(|op| op["kind"] == "logic") {
+        if let Some(registers) = op.get_mut("registers")
+            && let Some(packed) = registers.as_array().and_then(|values| crate::packed::pack(values))
+        {
+            *registers = packed;
+        }
+    }
     for op in ops.iter_mut().filter(|op| op["kind"] == "zoneDress") {
         if let Some(color) = op["material"]
             .as_str()

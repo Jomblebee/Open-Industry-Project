@@ -992,11 +992,58 @@ fn direct_project_binds_independent_tags_and_constants_per_placement() {
     let second = &plan["parts"][1]["ops"][0];
     assert_eq!(first["inputs"][0]["tag"], "%IX0.0");
     assert_eq!(first["outputs"][1]["tag"], "Total");
-    assert_eq!(first["registers"][4], 0.75);
+    let registers = |op: &Value| crate::packed::unpack(op["registers"].as_str().unwrap()).unwrap();
+    assert_eq!(registers(first)[4], 0.75);
     assert_eq!(second["outputs"][1]["tag"], "Count");
-    assert_eq!(second["registers"][4], 0.5);
+    assert_eq!(registers(second)[4], 0.5);
+    // Both placements carry the type's code as the same packed text.
+    assert!(first["code"].as_str().is_some_and(|code| code.starts_with("u32:")));
+    assert_eq!(first["code"], second["code"]);
     assert_eq!(plan["parts"][0]["rig"]["pos"], json!([0., 1., 2.]));
     World::from_plan(plan).unwrap();
+}
+
+/// A plan from before the packing carries arrays. Both forms run alike.
+#[test]
+fn a_packed_plan_runs_as_the_same_plan_with_arrays() {
+    let project = json!({"scene":scene(),"packages":[package()]});
+    let packed = compile_project(CATALOG, &project, 120).unwrap();
+    let mut arrays = packed.clone();
+    let mut unpacked = 0;
+    for part in arrays["parts"].as_array_mut().unwrap() {
+        for op in part["ops"].as_array_mut().into_iter().flatten() {
+            for key in ["code", "registers"] {
+                if let Some(text) = op.get(key).and_then(Value::as_str) {
+                    op[key] = crate::packed::unpack(text).unwrap().into();
+                    unpacked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(unpacked, 4);
+    let mut a = World::from_plan(packed).unwrap();
+    let mut b = World::from_plan(arrays).unwrap();
+    for world in [&mut a, &mut b] {
+        world
+            .control(&json!({"type":"setDrivenTags","tags":["%IX0.0"]}))
+            .unwrap();
+    }
+    let mut counted = 0.;
+    for step in 0..240 {
+        if step % 30 == 0 {
+            let tags = json!({"type":"setTags","tags":{"%IX0.0": step % 60 == 0}});
+            a.control(&tags).unwrap();
+            b.control(&tags).unwrap();
+        }
+        a.step().unwrap();
+        b.step().unwrap();
+        let frames = |world: &World| format!("{:?}", world.frames().collect::<Vec<_>>());
+        assert_eq!(frames(&a), frames(&b), "step {step}");
+        counted = a.frames().next().unwrap().1.tags.get("Total").and_then(Value::as_f64).unwrap_or(0.);
+    }
+    // Requests rise every half second and a cycle takes 0.75 s, so the
+    // first counter accepts every other one: at 0 s and 1 s.
+    assert_eq!(counted, 2.);
 }
 
 #[test]

@@ -367,3 +367,94 @@ fn compare_editor_rig_bindings() {
         }
     }
 }
+
+/// One passive part type with three mesh pieces and a box slab, chosen by a
+/// parameter. A link with `throughDeck: false` is never inert, and the flag
+/// changes nothing else, so `full` builds the same parts with all their links.
+fn pieces(full: bool) -> Value {
+    let mut links: Vec<Value> = ["a", "b", "c"]
+        .iter()
+        .enumerate()
+        .map(|(i, piece)| {
+            json!({"name":format!("m{i}"),"offset":[0,0,0],"showParam":format!("piece={piece}"),
+                "shape":{"kind":"mesh","asset":"glb","node":format!("test.{piece}")}})
+        })
+        .collect();
+    links.push(json!({"name":"slab","offset":[0,0.1,0],"showParam":"piece=slab",
+        "shape":{"kind":"box","size":[2,0.2,2]}}));
+    if full {
+        for link in &mut links {
+            link["throughDeck"] = false.into();
+        }
+    }
+    let behavior = r#"oip Pieces { passive; param piece: enum = "a" { options: [
+        { value: "a", label: "A" }, { value: "b", label: "B" },
+        { value: "c", label: "C" }, { value: "slab", label: "Slab" }] }; }"#;
+    let package = json!({"id":"test.pieces","behavior":behavior,
+        "geometry":{"kind":"rig","links":links,"joints":[]}});
+    let piece = |id: &str, x: f64, params: Value| {
+        json!({"type":"part","id":id,"packageId":"test.pieces","position":[x,0,0],
+            "rotationY":0.4,"params":params})
+    };
+    let carton = |id: &str, x: f64| {
+        json!({"type":"part","id":id,"packageId":"oip.box","position":[x,1.2,0.1],
+            "rotationY":0.3,"params":{"length":0.4,"height":0.4,"width":0.4}})
+    };
+    let catalog: Value = serde_json::from_slice(CATALOG).unwrap();
+    json!({"packages":[package],"scene":{"version":catalog["binding"]["scene"]["version"],
+        "parts":[
+            piece("p1", -3., json!({"piece":"a"})),
+            piece("p2", -1., json!({"piece":"b"})),
+            piece("p3", 1., json!({"piece":"slab"})),
+            piece("p4", 3., json!({"piece":"c"})),
+            piece("p5", 5., json!({})),
+            carton("over-slab", 1.),
+            carton("over-mesh", -3.)
+        ]}})
+}
+
+const CATALOG: &[u8] = include_bytes!("../../../web/catalog.json");
+
+#[test]
+fn inert_passive_rigs_leave_out_their_links_and_build_the_same_world() {
+    let lean = crate::compile_project(CATALOG, &pieces(false), 60).unwrap();
+    let full = crate::compile_project(CATALOG, &pieces(true), 60).unwrap();
+    let rig = |plan: &Value, id: &str| {
+        let parts = plan["parts"].as_array().unwrap();
+        parts.iter().find(|p| p["id"] == id).unwrap()["rig"].clone()
+    };
+    let inert = ["p1", "p2", "p4", "p5"];
+    for id in inert {
+        assert_eq!(rig(&lean, id)["links"], json!([]));
+        assert_eq!(rig(&full, id)["links"].as_array().unwrap().len(), 4);
+        crate::rig::Rig::new(&rig(&lean, id)).unwrap();
+    }
+    // The shown slab is a collider, so that part keeps every link.
+    assert_eq!(rig(&lean, "p3"), rig(&full, "p3"));
+    assert_eq!(rig(&lean, "p3")["count"], 1);
+    let mut expected = full.clone();
+    for part in expected["parts"].as_array_mut().unwrap() {
+        if inert.iter().any(|id| part["id"] == *id) {
+            let rig = &mut part["rig"];
+            rig["links"] = json!([]);
+            rig["plan"] = json!([]);
+            rig["packet"][1] = 0.into();
+        }
+    }
+    assert_eq!(lean, expected);
+    let mut a = crate::World::from_plan(lean).unwrap();
+    let mut b = crate::World::from_plan(full).unwrap();
+    let first = a.hashes().unwrap();
+    for _ in 0..4 {
+        for _ in 0..30 {
+            a.step().unwrap();
+            b.step().unwrap();
+        }
+        assert_eq!(a.hashes().unwrap(), b.hashes().unwrap());
+    }
+    assert_ne!(a.hashes().unwrap(), first);
+    // One carton rests on the slab, the other falls through the mesh pieces.
+    let heights: Vec<f32> = a.cargo.boxes.iter().map(|b| b.pose[1]).collect();
+    assert!(heights.iter().any(|y| (y - 0.4).abs() < 0.02), "{heights:?}");
+    assert!(heights.iter().any(|y| (y - 0.2).abs() < 0.02), "{heights:?}");
+}
