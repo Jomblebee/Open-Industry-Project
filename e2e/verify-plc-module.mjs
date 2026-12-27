@@ -78,6 +78,16 @@ const goesOn = async (page) => {
 }
 
 try {
+  // An empty scene leaves the least time between the worker's start and its first program. Only the first Play of a
+  // page starts a worker, so each try is a new page.
+  for (let i = 1; i <= 3; i++) {
+    const { page, errors } = await open('good', [])
+    await run(page)
+    check(`the first Play of an empty scene runs the module (${i} of 3)`, await until(page, () => (window.__oip.controller.plcWatch?.['L1.Count'] ?? 0) > 10, null, 12000), JSON.stringify(await status(page)))
+    check('...with no page errors', errors.length === 0, errors.join('; '))
+    await page.close()
+  }
+
   {
     const { page, errors } = await open('good')
     await run(page)

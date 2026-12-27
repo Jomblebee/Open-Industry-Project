@@ -17,4 +17,6 @@ self.onmessage = ({ data }: MessageEvent<ModuleStart>) => {
     runner.run(data.buffers)
   }
 }
-self.postMessage('ready')
+// On a timer, so this script has ended first. The browser holds messages for a worker whose script is still running, and
+// hands them over through the thread that made it. That thread waits as soon as it has sent the first program.
+setTimeout(() => self.postMessage('ready'), 0)
