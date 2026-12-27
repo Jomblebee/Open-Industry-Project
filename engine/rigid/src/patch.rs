@@ -290,10 +290,14 @@ impl Patch {
     // A tangential impulse through the pressure centre carries a moment
     // about the patch origin. Only the remaining twist consumes traction.
     fn offset(&self, load: Vec3) -> Vec3 {
-        if self.independent_twist || self.radius == 0. || load.x <= 0. {
+        // Between two loads at rest the load can decay to a few 1e-45, and radius * load then underflows to zero.
+        // Dividing by it gave 0 / 0 in the friction cone, a NaN spin and contact fault 8. Such a load carries no
+        // moment to shift. Any product above zero divides exactly as before.
+        let scale = self.radius * load.x;
+        if self.independent_twist || !(scale > 0.) {
             return Vec3::ZERO;
         }
-        -Vec3::new(load.y, load.z, 0.) / (self.radius * load.x)
+        -Vec3::new(load.y, load.z, 0.) / scale
     }
     fn intrinsic(&self, load: Vec3, drag: Vec3) -> Vec3 {
         drag.with_z(drag.z - self.offset(load).dot(drag))
@@ -631,5 +635,35 @@ impl Patch {
         self.correction = next;
         self.apply_normal(a, b, delta);
         delta.length_squared()
+    }
+}
+
+#[cfg(test)]
+mod tiny_load {
+    use super::*;
+
+    // Two boxes at rest side by side: the load between them decays to a few 1e-45, and radius * load underflows.
+    fn side_by_side() -> Patch {
+        let m = Mass { center: Vec3::ZERO, inverse: 2.2, inertia_inverse: Mat3::IDENTITY * 400. };
+        let contacts = [-0.04, 0.04].map(|x| Contact { position: Vec3::new(x, 0., 0.1), gap: 0. });
+        let material = Material { friction: 0.5, restitution: 0., rolling: 0. };
+        Patch::new([m, m], [Velocity::default(); 2], Vec3::Z, &contacts, material, Drive::default(), 1. / 120.)
+    }
+
+    #[test]
+    fn a_load_too_small_to_scale_by_the_radius_shifts_nothing() {
+        let mut patch = side_by_side();
+        assert!(patch.radius > 0.);
+        patch.load = Vec3::new(3e-45, 0., 0.);
+        assert_eq!(patch.radius * patch.load.x, 0.);
+        assert_eq!(patch.offset(patch.load), Vec3::ZERO);
+        let tiny = Velocity { linear: Vec3::new(6e-45, -7e-9, -1e-44), angular: Vec3::new(0., 0., -4.5e-44) };
+        let (mut a, mut b) = (tiny, Velocity::default());
+        let drag = patch.friction_impulse(a, b, patch.tangent, patch.tangent_inv);
+        assert!(drag.is_finite(), "{drag:?}");
+        patch.solve(&mut a, &mut b);
+        let r = patch.reaction();
+        assert!(r.impulse.is_finite() && r.moment.is_finite(), "{r:?}");
+        assert!(a.linear.is_finite() && a.angular.is_finite() && b.linear.is_finite() && b.angular.is_finite());
     }
 }
