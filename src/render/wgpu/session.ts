@@ -245,9 +245,10 @@ export class Session {
       this.viewer.sunlight(sunlight([x, y + 1, z], Math.max(12, Math.hypot(lengthSections, widthSections) * 5)))
     }
   }
-  refresh(id: string) {
-    this.factory.refreshPackage(id)
-    const ids = [...this.factory.machines].filter(([, m]) => m.pkg.id === id).map(([id]) => id)
+  refresh(packageIds: readonly string[]) {
+    this.factory.refreshPackages(packageIds)
+    const changed = new Set(packageIds)
+    const ids = [...this.factory.machines].filter(([, m]) => changed.has(m.pkg.id)).map(([id]) => id)
     this.feeds.sync(ids)
     this.arrows.sync(ids)
     this.tools.grip.clear()

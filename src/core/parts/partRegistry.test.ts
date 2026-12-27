@@ -8,6 +8,7 @@ import {
   onPackagesChanged,
   packageRev,
   registerPackage,
+  registerPackages,
   registerScenePackages,
   registryRevision,
   unregisterPackage,
@@ -24,6 +25,17 @@ const pkg = (id: string, behavior: string, extra?: Partial<PartPackage>): PartPa
 
 describe('partRegistry change detection (rev + no-op re-register)', () => {
   beforeEach(clearPackages)
+
+  it('registers a batch before telling of any, and marks all but the last one told', () => {
+    registerPackage(pkg('p.same', 'a'))
+    const told: [string, boolean, boolean][] = []
+    const off = onPackagesChanged((id, _pkg, _previous, more) => told.push([id, more === true, getPackage('p.two') !== undefined]))
+    expect(registerPackages([pkg('p.one', 'a'), pkg('p.two', 'a'), pkg('p.same', 'a')])).toBe(true)
+    expect(registerPackages([pkg('p.one', 'a')])).toBe(false)
+    off()
+    // the unchanged one is not told, so the last changed one ends the batch
+    expect(told).toEqual([['p.one', true, true], ['p.two', false, true]])
+  })
 
   it('restores nested library scopes and keeps host subscriptions and memo revisions isolated', () => {
     const local = pkg('p.device', 'host')

@@ -70,7 +70,8 @@ class WgpuView implements IRenderView {
   setGripArea(area: Arg<'setGripArea'>) { this.tools.grip.area = area; this.tools.invalidate() }
   setGripAreaShown(on: boolean) { this.tools.grip.enabled = on; this.tools.invalidate() }
   get gripAreaShown() { return this.tools.grip.enabled }
-  refreshPackage(id: string) { this.session.refresh(id) }
+  refreshPackage(id: string) { this.session.refresh([id]) }
+  refreshPackages(ids: readonly string[]) { this.session.refresh(ids) }
   replaceBehavior(previous: PartPackage, next: PartPackage) { this.factory.replaceBehavior(previous, next) }
   rigLinkGizmo(id: string, link: string) { return this.factory.machines.get(id)?.gizmo(link) ?? null }
   rigLinkCentre(id: string, link: string) {

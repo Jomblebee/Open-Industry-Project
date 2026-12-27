@@ -260,6 +260,8 @@ serving that hash has, so it travels as it is.
   reference a missing model. The page warns about pending uploads. The original browser
   can resend a missing model from its project. If the server rejects an oversized model,
   the editor displays a notice.
+- A model that cannot be fetched is asked for again with growing waits, up to 12 times. A notice then names the parts
+  left out. While models are arriving, the page rebuilds the scene in batches.
 - Client: `src/collab/roomAssets.ts`, hooked into `schema.ts` `packageFields` / `packageFromMap`; configured in
   `main.tsx` when a room boots (viewers fetch, only editors upload).
 - Server: `server/assets.mjs` on the collab VM's own disk (`/var/lib/oip-collab/assets`):

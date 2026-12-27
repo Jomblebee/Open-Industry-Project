@@ -167,7 +167,7 @@ function decodeModule(text: string): RoomModule {
     // (an entry that is not there is not one on its way)
     if (!atom.wasm || !atom.manifest) return { state: 'bad', name, error: 'it is not whole' }
     // both asked for before either is waited on, so both are fetched at once
-    const parts = [atom.wasm, atom.manifest].map((e) => fromRoomEntry(e) as { data?: unknown } | undefined)
+    const parts = [atom.wasm, atom.manifest].map((e) => fromRoomEntry(e, name) as { data?: unknown } | undefined)
     if (parts.some((p) => p === undefined)) return { state: 'arriving', name }
     const [wasm, manifest] = parts.map((p) => (typeof p?.data === 'string' ? base64ToBytes(p.data) : null))
     if (!wasm || !manifest) return { state: 'bad', name, error: 'it is not whole' }
@@ -579,7 +579,7 @@ function decodePackage(id: string, m: Y.Map<unknown>): PartPackage | null {
       if (b.assets) {
         // an asset kept by hash whose bytes are not here yet: the package waits for them (roomAssets.ts fetches
         // them and says when), rather than arriving with a model missing
-        const assets = b.assets.map(fromRoomEntry)
+        const assets = b.assets.map((a) => fromRoomEntry(a, pkg.name || id))
         if (assets.some((a) => a === undefined)) return null
         pkg.assets = assets as NonNullable<PartPackage['assets']>
       }

@@ -351,6 +351,8 @@ export interface IRenderView {
   readonly gripAreaShown: boolean
   /** re-apply every placed instance of a package after its geometry changed in the registry (edit/hot-reload) */
   refreshPackage(id: string): void
+  /** {@link refreshPackage} for several packages, with one pass over the scene */
+  refreshPackages(ids: readonly string[]): void
   /** Keep the mounted geometry when only the behavior changed. */
   replaceBehavior(previous: PartPackage, next: PartPackage): void
   /** author-mode gizmo placement for a rig node: its world position + its parent's world matrix; null if absent */

@@ -23,7 +23,8 @@ let active = registry()
 // Revisions enter geometry memo keys and part signatures. Two libraries
 // can register different definitions of one ID, so they share a counter.
 let revCounter = 0
-type Listener = (id: string, pkg: PartPackage | undefined, previous: PartPackage | undefined) => void
+/** `more` is given, as true, while other changes of the same {@link registerPackages} call are still to be told */
+type Listener = (id: string, pkg: PartPackage | undefined, previous: PartPackage | undefined, more?: true) => void
 
 // Content equality with a per-field reference shortcut: replace-flows built by spreading the previous
 // package (transient author-mode edits) keep most field references, so only the genuinely edited field
@@ -58,15 +59,30 @@ export function isAuthoritativePackage(id: string): boolean {
 }
 
 export function registerPackage(pkg: PartPackage, authoritative = false): boolean {
+  return registerPackages([pkg], authoritative)
+}
+
+/** Register several packages, all of them before any listener hears of one, so a listener can answer the whole
+ *  batch with one refresh of the scene. Returns true when any was added or changed. */
+export function registerPackages(pkgs: readonly PartPackage[], authoritative = false): boolean {
   const { packages, authoritativeIds, revById, listeners } = active
-  if (authoritative) authoritativeIds.add(pkg.id)
-  const prev = packages.get(pkg.id)
-  if (prev && packagesEqual(prev, pkg)) return false
-  packages.set(pkg.id, pkg)
-  active.revision = ++revCounter
-  revById.set(pkg.id, active.revision)
-  for (const l of listeners) l(pkg.id, pkg, prev)
-  return true
+  const changed: { pkg: PartPackage; prev: PartPackage | undefined }[] = []
+  for (const pkg of pkgs) {
+    if (authoritative) authoritativeIds.add(pkg.id)
+    const prev = packages.get(pkg.id)
+    if (prev && packagesEqual(prev, pkg)) continue
+    packages.set(pkg.id, pkg)
+    active.revision = ++revCounter
+    revById.set(pkg.id, active.revision)
+    changed.push({ pkg, prev })
+  }
+  changed.forEach(({ pkg, prev }, i) => {
+    for (const l of listeners) {
+      if (i < changed.length - 1) l(pkg.id, pkg, prev, true)
+      else l(pkg.id, pkg, prev)
+    }
+  })
+  return changed.length > 0
 }
 
 /** The package's registration revision - bumped on every content-changing register, 0 if never registered.

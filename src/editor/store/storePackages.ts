@@ -4,7 +4,7 @@
 import { asCopyOfBuiltIn, builtInChangedSince, builtInFingerprint } from '../../core/builtInVersion'
 import { partFingerprint, withOrigin } from '../../core/parts/partOrigin'
 import type { PartPackage } from '../../core/parts/partPackage'
-import { getPackage, registerPackage, unregisterPackage } from '../../core/parts/partRegistry'
+import { getPackage, registerPackage, registerPackages, unregisterPackage } from '../../core/parts/partRegistry'
 import { newPartIdProblem, partsNaming, renamePartInScene } from '../../core/parts/partRename'
 import { upgradeStoredPackage } from '../../core/parts/partUpgrade'
 import { validatePartPackage } from '../../core/parts/partValidate'
@@ -400,7 +400,7 @@ export function applyRemotePackages(
   const bundled = new Set(store.getState().bundledPackages.map((p) => p.id))
   const incoming = pkgs.filter((p) => !bundled.has(p.id) || edited.has(p.id))
   if (incoming.length === 0) return
-  for (const pkg of incoming) registerPackage(pkg)
+  registerPackages(incoming)
   // show authored/edited parts in every peer's catalog too (a built-in id reaches here only as a fork)
   const byId = new Map(store.getState().userPackages.map((p) => [p.id, p]))
   for (const p of incoming) byId.set(p.id, p)

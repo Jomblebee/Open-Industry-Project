@@ -408,19 +408,26 @@ export class EditorController {
       },
       runScopedIds: () => this.runPromotedBoxes,
     })
-    this.unsubscribePackages = onPackagesChanged((id, pkg, previous) => {
+    // Parts of a shared project arrive in batches. The view and the idle poses go over the whole scene, so they are
+    // refreshed once, at the end of the batch.
+    let redraw: string[] = []
+    this.unsubscribePackages = onPackagesChanged((id, pkg, previous, more) => {
       if (pkg) this.lateScripts.note(pkg)
       if (previous && pkg && behaviorOnlyChange(previous, pkg)) {
         this.view.replaceBehavior(previous, pkg)
       } else {
-        this.view.refreshPackage(id)
+        redraw.push(id)
+      }
+      if (!more && redraw.length > 0) {
+        this.view.refreshPackages(redraw)
+        redraw = []
         this.uses.idlePoseKeys.clear()
         this.dropUseSessions()
       }
       const state = this.store.getState()
       if (state.running) {
         if (pkg) this.sim.reloadPackage(pkg)
-      } else {
+      } else if (!more) {
         // The idle key includes the source, so a script edit only resets sessions running that script.
         this.refreshIdlePoses(this.editTargetViewScene(state))
       }

@@ -80,7 +80,17 @@ import { initNavPrefs } from './navigationPrefs'
 import { initLanguage } from './autoTranslate'
 import { followAppearance } from './appearance'
 import { isFreshNavigation, isPhoneViewport, phoneOpensDemo } from './demo/phoneDemo'
+import { defineMessages, t } from '../core/i18n'
 import './styles.css'
+
+const MRA = defineMessages('roomAssets', {
+  title: { one: 'A model of this shared project did not load', other: '{count} models of this shared project did not load' },
+  list: 'The parts that use them are not shown: {names}. Reload the page to try again.',
+  listMore: {
+    one: 'The parts that use them are not shown: {names} and {count} more. Reload the page to try again.',
+    other: 'The parts that use them are not shown: {names} and {count} more. Reload the page to try again.',
+  },
+})
 
 // iOS reports "launched from the home screen" only through this non-standard flag - the
 // display-mode media query is the Android/Chrome route - and styles.css needs the signal in
@@ -445,6 +455,17 @@ async function bootRoom(resolved: ResolvedRoom, seedHere: SeedKind | null = null
       { stay: true },
     )
   }
+  // a model that did not arrive after every try leaves its parts out, so the notice names them
+  roomAssets.onRoomAssetsFailed((names) => {
+    const shown = names.slice(0, 5).join(', ')
+    const more = names.length - 5
+    store.showSaveNotice(
+      t(MRA.title, { count: names.length }),
+      more > 0 ? t(MRA.listMore, { names: shown, count: more }) : t(MRA.list, { names: shown }),
+      undefined,
+      { stay: true },
+    )
+  })
   if (!resolved.view) {
     // a model still on its way to the server when the tab closes leaves the room without it: ask before leaving
     window.addEventListener('beforeunload', (e) => {

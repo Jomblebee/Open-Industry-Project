@@ -409,6 +409,7 @@ function nullView(): IRenderView {
     setGripAreaShown() {},
     gripAreaShown: true,
     refreshPackage() {},
+    refreshPackages() {},
     rigLinkGizmo: () => null,
     rigLinkCentre: () => null,
     rigJointPose: () => null,

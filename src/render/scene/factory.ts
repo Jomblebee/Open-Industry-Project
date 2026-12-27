@@ -333,11 +333,15 @@ export class Factory {
     this.changed()
   }
 
-  refreshPackage(id: string) {
-    const pkg = getPackage(id)
-    if (pkg) this.templates.forget(pkg)
-    this.cargo.refreshProduct(id)
-    this.refresh.add(id)
+  refreshPackage(id: string) { this.refreshPackages([id]) }
+
+  refreshPackages(ids: readonly string[]) {
+    for (const id of ids) {
+      const pkg = getPackage(id)
+      if (pkg) this.templates.forget(pkg)
+      this.cargo.refreshProduct(id)
+      this.refresh.add(id)
+    }
     this.sync(this.scene)
   }
 
