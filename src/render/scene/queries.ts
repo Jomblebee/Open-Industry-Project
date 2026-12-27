@@ -35,6 +35,15 @@ function belowRay(part: PartInstance): Ray & { ceiling: number } {
     ceiling: part.position[1] + fp.y0 + 0.001 }
 }
 
+function addFootprint(bounds: TransformedBounds, part: PartInstance): void {
+  const fp = partFootprint(part)
+  for (const dx of [-fp.hx, fp.hx]) for (const dz of [-fp.hz, fp.hz]) {
+    const { x, z } = toWorldXZ(part, (fp.cx ?? 0) + dx, (fp.cz ?? 0) + dz)
+    bounds.point([x, part.position[1] + fp.y0, z])
+    bounds.point([x, part.position[1] + fp.y1, z])
+  }
+}
+
 /** Queries and drawing share the same rows. Resolve owners only after uploading any pending layout changes. */
 export class Queries {
   running = false
@@ -48,6 +57,22 @@ export class Queries {
 
   cast(ray: Ray, max = Infinity) {
     return this.resolve(ray, this.castRay(...ray.origin, ...ray.direction, max), max)
+  }
+
+  /**
+   * A cast for framing `ids`: the distance to the first thing drawn that is not one of them or their members, or
+   * null. Hidden parts are not drawn, so they do not block (resolve skips them). Neither does the building's shell: its
+   * walls and roof hide by where the camera is now, not where it will stand, and distanceUnderRoof keeps it under the roof.
+   */
+  obstacleCast(ids: readonly string[]): (origin: Vec3, direction: Vec3, max: number) => number | null {
+    const own = this.factory.members(ids)
+    return (origin, direction, max) => {
+      for (const h of this.cast({ origin, direction }, max)) {
+        if (h.building || h.volume === 'interact' || (h.partId && own.has(h.partId))) continue
+        return h.distance
+      }
+      return null
+    }
   }
 
   private resolve(ray: Ray, values: Float32Array, max: number) {
@@ -255,13 +280,19 @@ export class Queries {
       // Notes, groups and models still loading must contribute even in a mixed selection.
       if (drawn || link) continue
       const part = this.factory.parts.get(id)
-      if (!part) continue
-      const fp = partFootprint(part)
-      for (const dx of [-fp.hx, fp.hx]) for (const dz of [-fp.hz, fp.hz]) {
-        const { x, z } = toWorldXZ(part, (fp.cx ?? 0) + dx, (fp.cz ?? 0) + dz)
-        bounds.point([x, part.position[1] + fp.y0, z])
-        bounds.point([x, part.position[1] + fp.y1, z])
-      }
+      if (part) addFootprint(bounds, part)
+    }
+    const box = bounds.finish()
+    return isEmpty(box) ? null : box
+  }
+
+  /** The footprints of `ids` and their members, drawn or not, so framing a hidden part looks
+   *  at its place rather than the world origin. */
+  footprints(ids: readonly string[]): Box3Like | null {
+    const bounds = new TransformedBounds()
+    for (const id of this.factory.members(ids)) {
+      const part = this.factory.parts.get(id)
+      if (part) addFootprint(bounds, part)
     }
     const box = bounds.finish()
     return isEmpty(box) ? null : box

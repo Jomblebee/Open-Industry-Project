@@ -3,6 +3,7 @@ import type { Vec3 } from '../../core/rig/rigPose'
 import type { PartInstance } from '../../core/types'
 import type { FocusOptions, FocusSight, ViewDirection } from '../api'
 import { distanceUnderRoof, roofedShells } from '../viewport/shellFraming'
+import { aboveFloor, clearEye } from './clearView'
 import { poseOf, type Pose, type Projection } from './projection'
 import { centre, radius, type Queries } from './queries'
 import { rustEasePose } from './sceneMeshKernel'
@@ -13,13 +14,16 @@ export const maxDistance = 500
  *  1e-12. A limit on that threshold makes rounding switch between the two and the view flickers. */
 export const minPolar = 1e-4
 export const maxPolar = Math.PI / 2 - 0.05
+/** The lowest a view from below stands, in metres above the ground. */
+const FLOOR = 0.1
 const xyz = ([x, y, z]: Vec3) => ({ x, y, z })
 const mix = (a: Vec3, b: Vec3, t: number) => plus(times(a, 1 - t), times(b, t))
 
 export function frame(
   q: Queries, parts: Iterable<PartInstance>, camera: Projection, ids: readonly string[], opts: FocusOptions = {},
 ): { pose: Pose; sight: FocusSight | null } {
-  const box = q.bounds(ids)
+  // a hidden part is framed by its footprint, not as the world origin
+  const box = q.bounds(ids) ?? (ids.length > 0 ? q.footprints(ids) : null)
   const center: Vec3 = box ? centre(box) : [0, 0.5, 0]
   const fit = Math.min(maxDistance, Math.max(1.5, (box ? radius(box) : 6) * 2.2))
   const shells = roofedShells(parts)
@@ -28,7 +32,8 @@ export function frame(
     : [times(camera.forward, -1)]
   const inset = Math.min(Math.max(opts.insetBottom ?? 0, 0), 0.8)
   const poses = directions.map(v => {
-    const d = unit(Math.hypot(...v) > 0.001 ? [...v] : [1, 1, 1])
+    const asked = unit(Math.hypot(...v) > 0.001 ? [...v] : [1, 1, 1])
+    const d = opts.clearView ? aboveFloor(asked, center, fit, FLOOR) : asked
     const dist = distanceUnderRoof(xyz(center), xyz(d), fit, shells, 1.5)
     const up = minus([0, 1, 0], times(d, d[1]))
     const target = inset && dot(up, up) > 1e-6 ? minus(center, times(unit(up), dist * inset * camera.tan)) : center
@@ -56,6 +61,19 @@ export function frame(
     sight = result.sight
   }
   const { eye, target } = poses[index]!
+  if (opts.clearView && box && !see?.length && !inset) {
+    const r = radius(box)
+    const points = [center, ...corners(ident(), box.min, box.max).map(p => mix(center, p, SIGHT_SPREAD))]
+    const clear = clearEye({
+      center, points, eye, fit, cast: q.obstacleCast(ids),
+      // closer than this the box overfills the view's height
+      minDist: Math.max(0.5, (0.8 * r) / camera.tan),
+      inside: r,
+      floor: FLOOR,
+      limit: (d, dist) => distanceUnderRoof(xyz(center), xyz(d), dist, shells, 1.5),
+    })
+    return { pose: poseOf(clear, target), sight }
+  }
   return { pose: poseOf(eye, target), sight }
 }
 

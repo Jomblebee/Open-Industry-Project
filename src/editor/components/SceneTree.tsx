@@ -1006,9 +1006,20 @@ export function SceneTree({ store, state, controller }: SceneTreeProps) {
     (e: ReactMouseEvent, desc: RowDesc) => (desc.kind === 'part' ? onRowContextMenu(e, desc.id) : onRigRowContextMenu(e, desc.partId, desc.linkName)),
     [onRowContextMenu, onRigRowContextMenu],
   )
+  // A double-click renames. Where nothing can be renamed (a view-only room) it frames the row's part instead, so a
+  // part found by the filter can be found in the scene too.
+  const readOnly = state.readOnly
   const onBeginRenameDesc = useCallback(
-    (desc: RowDesc) => (desc.kind === 'part' ? beginRename(desc.id) : beginRenameRig(desc.partId, desc.linkName)),
-    [beginRename, beginRenameRig],
+    (desc: RowDesc) => {
+      if (readOnly) {
+        const id = desc.kind === 'part' ? desc.id : desc.partId
+        controller?.view.focusOn([id], { clearView: true })
+        return
+      }
+      if (desc.kind === 'part') beginRename(desc.id)
+      else beginRenameRig(desc.partId, desc.linkName)
+    },
+    [beginRename, beginRenameRig, readOnly, controller],
   )
   // `hidden`/`locked` are the desired new states (the row passes `!current`)
   const onSetHiddenDesc = useCallback(

@@ -102,6 +102,9 @@ export interface FocusOptions {
   see?: string | readonly string[]
   /** the share of the view's height, from the bottom, that something covers (a card): the parts are framed above it */
   insetBottom?: number
+  /** when another part stands between the camera and the parts (a deck, a rack), look from an angle where they are in
+   *  clear sight, or from closer (scene/clearView.ts). F and a view-only room's double-click ask for it. */
+  clearView?: boolean
 }
 
 /** what focusOn found of the `see` parts from where it put the camera */

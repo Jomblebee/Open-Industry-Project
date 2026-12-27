@@ -122,7 +122,8 @@ export function focusPress(c: CameraState, view: IRenderView, ids: readonly stri
     c.focusCount = 0
   }
   c.focusCount += 1
-  view.focusOn(ids)
+  // a part under a deck or behind a rack is framed from where it can be seen (clearView)
+  view.focusOn(ids, { clearView: true })
   const following = isFollowing(c)
   // following the whole scene is meaningless - only follow a real selection (follow is
   // disabled when nothing is selected)
