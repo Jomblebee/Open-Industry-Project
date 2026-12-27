@@ -8,6 +8,7 @@ import { defineMessages, t } from '../../core/i18n'
 import type { PartInstance } from '../../core/types'
 import type { StepDone } from '../../sim/client'
 import * as dragOps from './drag'
+import { setProgramStatus } from './program'
 import { anyLinkOn } from './plcLinks'
 import { liveChannel } from '../live/liveChannel'
 import { prepareProgramCompiler, programCompilerReady } from '../program/compiledProgram'
@@ -90,14 +91,17 @@ function beginRun(ec: EditorController, interfaces: boolean): void {
       // the named controllers' links run beside the simulator's programs; the attach runs every controller the
       // simulator runs, the default one unless an external PLC runs it in its place
       if (ec.externalPlcAvailable && anyLinkOn(s.externalPlc)) held = ec.startExternalPlc()
+      const before = ec.programStatus
       ec.attachProgram()
-      // The world is still held before its first step. A failed attachment would let
-      // conveyors fall back to manual speeds and send products into an invalid join.
-      if (interfaces && ec.programStatus.error) {
-        const error = ec.programStatus.error
+      // The world is still held before its first step. A program that does not attach stops the run: running the
+      // parts with no program looks like a run of the program, and only the PLC panel would say otherwise. Stop
+      // clears the program status, so the refusal is put back for the PLC panel and Problems.
+      const refused = ec.programStatus !== before ? ec.programStatus : null
+      if (refused?.error) {
         held = true
         stop(ec)
-        ec.store.showSaveNotice(t(M.failed), error)
+        setProgramStatus(ec.program, refused)
+        ec.store.showSaveNotice(t(interfaces ? M.failed : M.compiler), refused.error)
       }
     }
   } finally {
