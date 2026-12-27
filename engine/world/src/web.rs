@@ -261,6 +261,18 @@ pub extern "C" fn world_reserve(len: usize) -> *mut u8 {
     })
 }
 
+/// How many times the engine's memory has grown (allocator.rs). For measurements of a build.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_memory_grows() -> u32 {
+    crate::allocator::grows()
+}
+
+/// The most bytes the engine's allocator has handed out at any time (allocator.rs). For measurements.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_memory_peak() -> usize {
+    crate::allocator::peak()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn world_catalog() {
     WORKER.with_borrow_mut(|worker| worker.browser.catalog = std::mem::take(&mut worker.input));

@@ -1,4 +1,5 @@
 //! Headless operation of a compiled factory. The editor is not a runtime dependency.
+mod allocator;
 mod breakpoints;
 mod bus;
 mod clock;

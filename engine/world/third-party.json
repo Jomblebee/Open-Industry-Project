@@ -1,5 +1,5 @@
 {
-  "digest": "22cfd5c3c45203c7ed3b31f68b8a17883449b157aedfbad47ea0653e628a0e6b",
+  "digest": "faa397dfeadea1078bfd8c61f5ca0867217cd1edbba33faf206f2b817e9c7c0d",
   "credits": [
     {
       "name": "adler2",
@@ -298,6 +298,25 @@
         [
           "LICENSE-MIT",
           19
+        ]
+      ]
+    },
+    {
+      "name": "dlmalloc",
+      "version": "0.2.14",
+      "license": "MIT/Apache-2.0",
+      "authors": [
+        "Alex Crichton <alex@alexcrichton.com>"
+      ],
+      "repository": "https://github.com/alexcrichton/dlmalloc-rs",
+      "texts": [
+        [
+          "LICENSE-APACHE",
+          4
+        ],
+        [
+          "LICENSE-MIT",
+          14
         ]
       ]
     },
