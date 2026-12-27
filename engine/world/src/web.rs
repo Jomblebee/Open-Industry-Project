@@ -21,6 +21,19 @@ struct Slice {
 #[link(wasm_import_module = "world")]
 unsafe extern "C" {
     fn publish(slices: *const Slice, n: usize, size: usize);
+    fn fault(text: *const u8, len: usize);
+}
+
+/// A panic aborts, and the host sees only a trap. Hand it the message and the source line first, so the host can
+/// say what stopped the engine. Installed on the first call into the module, which is always world_reserve.
+fn report_panics() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let text = info.to_string();
+            unsafe { fault(text.as_ptr(), text.len()) }
+        }))
+    });
 }
 
 #[derive(Default)]
@@ -238,6 +251,7 @@ thread_local! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn world_reserve(len: usize) -> *mut u8 {
+    report_panics();
     if !(1..=MAX_BYTES).contains(&len) {
         return std::ptr::null_mut();
     }

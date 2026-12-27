@@ -19,6 +19,29 @@ interface Exports {
 
 let compiled: Promise<WebAssembly.Module> | undefined
 
+/** a wasm32 memory's ceiling, bytes */
+const MEMORY_CEILING = 4 * 1024 ** 3
+/** within this much of the ceiling a trap with no panic message is taken as memory running out */
+const MEMORY_NEAR = 256 * 1024 ** 2
+
+/**
+ * What to tell the person when the engine traps. A Rust panic hands its message to the fault import before the trap;
+ * an allocation that fails aborts with no message, so a memory near its ceiling is named instead.
+ */
+export function engineStopped(error: unknown, panic: string | undefined, memoryBytes: number): unknown {
+  if (!(error instanceof WebAssembly.RuntimeError)) return error
+  const gb = (memoryBytes / 1024 ** 3).toFixed(1)
+  const why = panic !== undefined
+    ? `the simulation engine stopped: ${panic}`
+    : memoryBytes >= MEMORY_CEILING - MEMORY_NEAR
+      ? `the simulation engine ran out of memory (${gb} of 4 GB in use)`
+      : `the simulation engine stopped with no message (${error.message}, ${gb} GB of memory in use)`
+  // still a RuntimeError: callers tell a trap from a refused project by its class (linkedTrials.ts bindTrials)
+  const named = new WebAssembly.RuntimeError(why)
+  Object.defineProperty(named, 'cause', { value: error, configurable: true, writable: true })
+  return named
+}
+
 async function compile() {
   if (import.meta.env.SSR) {
     const { default: url } = await import('../../engine/world/web/oipWorld.wasm?inline&url')
@@ -56,37 +79,49 @@ export async function openWorld(receive: (packet: Uint8Array) => void, now = () 
     if (offset !== size) throw Error('Invalid world packet')
     receive(packet)
   }
+  let panic: string | undefined
+  function fault(at: number, len: number) {
+    panic = new TextDecoder().decode(new Uint8Array(api.memory.buffer, at >>> 0, len >>> 0))
+  }
+  /** run one call into the engine; a trap comes back as an error that says why */
+  function guard<T>(call: () => T): T {
+    try {
+      return call()
+    } catch (error) {
+      throw engineStopped(error, panic, api.memory.buffer.byteLength)
+    }
+  }
   const modules = new ModuleHost(() => api.memory, moduleOptions)
   const engine = await warmWorldModule()
   const module = new WebAssembly.Instance(engine, {
-    world: { now, publish },
+    world: { now, publish, fault },
     motion: portableMath,
     controller: { ...controllerImports(() => api.memory), ...modules.imports },
   })
   const api = module.exports as unknown as Exports
   function write(bytes: Uint8Array) {
-    const at = api.world_reserve(bytes.byteLength) >>> 0
+    const at = guard(() => api.world_reserve(bytes.byteLength)) >>> 0
     if (!at) throw Error('Invalid world command size')
     new Uint8Array(api.memory.buffer, at, bytes.byteLength).set(bytes)
   }
   function command(bytes: Uint8Array) {
     write(bytes)
-    if (!api.world_command()) throw Error('World command failed')
+    if (!guard(() => api.world_command())) throw Error('World command failed')
   }
   return {
     catalog(bytes: Uint8Array) {
       write(bytes)
-      api.world_catalog()
+      guard(() => api.world_catalog())
     },
     project(bytes: Uint8Array) {
       write(bytes)
-      if (!api.world_project()) throw Error('World project failed')
+      if (!guard(() => api.world_project())) throw Error('World project failed')
     },
     command,
     send: (message: object) => command(replayJsonView(message)),
-    stepInstance: (id: number, steps: number) => !!api.world_instance_step(id, steps),
+    stepInstance: (id: number, steps: number) => !!guard(() => api.world_instance_step(id, steps)),
     instanceMotion(id: number) {
-      const at = api.world_instance_motion(id) >>> 0
+      const at = guard(() => api.world_instance_motion(id)) >>> 0
       if (!at) return
       // Rust owns one scratch image until the next call. Give the consumer
       // one aligned, independent copy of both columns.
@@ -104,8 +139,8 @@ export async function openWorld(receive: (packet: Uint8Array) => void, now = () 
       await modules.prepare()
     },
     closeModules: () => modules.close(),
-    pump: () => api.world_pump(),
+    pump: () => guard(() => api.world_pump()),
     refresh: (frameMs: number, intervalMs: number, coarse = false) =>
-      !!api.world_refresh(now() - frameMs, intervalMs, coarse ? 1 : 0),
+      !!guard(() => api.world_refresh(now() - frameMs, intervalMs, coarse ? 1 : 0)),
   }
 }
