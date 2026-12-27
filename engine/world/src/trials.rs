@@ -18,6 +18,14 @@ pub fn bind_fields(plan: &Value, scene: &Value) -> Value {
     let catalog = plan["binding"]["catalog"]["contact"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
+    // A scan of the catalog for every part was quadratic. The first entry of an id
+    // wins, as the scan's did.
+    let mut by_id = std::collections::HashMap::with_capacity(catalog.len());
+    for pkg in catalog {
+        if let Some(id) = pkg["id"].as_str() {
+            by_id.entry(id).or_insert(pkg);
+        }
+    }
     let mut fields = Vec::new();
     for part in scene["parts"]
         .as_array()
@@ -25,7 +33,11 @@ pub fn bind_fields(plan: &Value, scene: &Value) -> Value {
         .flatten()
         .filter(|p| p["type"] == "part")
     {
-        let Some(pkg) = catalog.iter().find(|p| p["id"] == part["packageId"]) else {
+        let found = match part["packageId"].as_str() {
+            Some(id) => by_id.get(id).copied(),
+            None => catalog.iter().find(|p| p["id"] == part["packageId"]),
+        };
+        let Some(pkg) = found else {
             continue;
         };
         let get = |name: &str| part["params"].get(name).unwrap_or(&pkg["defaults"][name]);
