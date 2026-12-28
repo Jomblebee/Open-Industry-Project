@@ -17,7 +17,8 @@
 // centimetres, Z up, whose body is a payload, whose lid is a reference placed by an override, and whose sides and
 // caps are two materials of one mesh (GeomSubsets), the sides textured.
 //
-//   node e2e/verify-usd-import.mjs
+//   node e2e/verify-usd-import.mjs            the dev server
+//   node e2e/verify-usd-import.mjs --prod     the built app (npm run build first), as CI runs it
 /* global process, console, window, localStorage, Buffer, TextDecoder */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -282,7 +283,7 @@ ${surface('/Web/Painted', `                color3f inputs:diffuseColor.connect =
 
 // ---- the gate -------------------------------------------------------------------------------------------------
 
-const { url: URL, vite } = await startServer()
+const { url: URL, vite } = await startServer({ production: process.argv.includes('--prod') })
 let failures = 0
 const check = (n, ok, info = '') => {
   if (!ok) failures++

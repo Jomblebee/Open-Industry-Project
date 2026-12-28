@@ -146,3 +146,7 @@ jobs:
         # The same production viewport draws both the original GLBs and the shipped Draco files.
         # Match each mounted rig link to its source geometry and compare the two poses.
         run: node e2e/verify-prod-draco-rigs.mjs
+      - name: USD import gate
+        # Dependabot updates the USD reader. The dev server cannot show a build that leaves the reader's worker out,
+        # so this imports models in the built app. It also checks that a model cannot make the reader use the network.
+        run: node e2e/verify-usd-import.mjs --prod
