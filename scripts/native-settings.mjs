@@ -103,8 +103,9 @@ try {
     const packages = definitionsUsedBy(scene, getPackage, scene.flatMap(p => p.params.item ?? []))
     cases.push({ name, rebuilt, scene: { version: SCENE_VERSION, parts: scene, packages } })
   }
-  // The engine cannot compile a tilted belt, so it takes the whole scene from the rebuilt plan.
-  const tilted = part('tilted', 'oip.belt-conveyor', { position: [30, 1, 30], rotationX: 0.1 })
+  add('tilted belt', false, part('unit', 'oip.belt-conveyor', { rotationX: 0.1 }))
+  // The engine cannot compile a raised camera, so it takes the whole scene from the rebuilt plan.
+  const raised = part('raised', 'oip.vision-camera', { position: [30, 1, 30], params: { mountHeight: 3 } })
   for (const pkg of parts) {
     const unit = part('unit', pkg.id)
     add(pkg.id, false, unit)
@@ -116,7 +117,7 @@ try {
         const name = pkg.id + ' ' + setting.slice(0, 60)
         add(name, !!REBUILT[pkg.id]?.some(row => row === spec.key || row === setting), { ...unit, params })
         if (packages.includes(pkg) && !hiddenParamArgs(unit, params).length)
-          add(name + ' beside a tilted belt', true, { ...unit, params }, tilted)
+          add(name + ' beside a raised camera', true, { ...unit, params }, raised)
       }
     }
   }
@@ -140,7 +141,7 @@ try {
   })) {
     const feed = part('unit', 'oip.box-spawner', { position: [0, 1.6, 0], params: { ...params, boxesPerMinute: 120 } })
     add('box spawner with ' + name, false, feed)
-    add('box spawner with ' + name + ' beside a tilted belt', true, feed, tilted)
+    add('box spawner with ' + name + ' beside a raised camera', true, feed, raised)
   }
   // A script's own spawner releases through the same queue.
   registerPackage({ ...getPackage('oip.box-spawner'), id: 'test.dump', origin: undefined, behavior: `oip Dump {
