@@ -8,9 +8,8 @@
 # The desktop shell: what ships as the signed installer.
 /apps/native/ @ryevdokimov
 
-# What ships or deploys without a workflow change: the vendored physics binary, the dependency set, the release and
+# What ships or deploys without a workflow change: the dependency set, the release and
 # library scripts, the production host config and the collab server.
-/vendor/ @ryevdokimov
 /package.json @ryevdokimov
 /package-lock.json @ryevdokimov
 /scripts/native*.mjs @ryevdokimov

@@ -1,6 +1,6 @@
-// Finds what Dependabot cannot see: the native libraries that our own scripts download, the USD reader copied into
-// vendor/, and Rust crates in any lockfile that have a known vulnerability. upstream.yml runs it every week and keeps
-// one GitHub issue with the result.
+// Finds what Dependabot cannot see: the native libraries that our own scripts download, and Rust crates in
+// any lockfile that have a known vulnerability. upstream.yml runs it every week and keeps one GitHub issue with the
+// result.
 //
 //   node scripts/check-upstream.mjs                        print what is behind
 //   node scripts/check-upstream.mjs --cargo-audit <file>   also check the Rust lockfiles with this cargo-audit
@@ -11,8 +11,7 @@
 // is never read as "up to date".
 /* global process, console, URL */
 import { execFile, execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import { version as cefVersion } from './lib/nativeCef.mjs'
@@ -65,11 +64,10 @@ const text = async url => (await download(url)).toString('utf8')
 const json = async url => JSON.parse(await text(url))
 
 async function outdated(pretend) {
-  const [cefBuilds, cefIndex, usd] = await Promise.all([
+  const [cefBuilds, cefIndex] = await Promise.all([
     json('https://cef-builds.spotifycdn.com/index.json'),
     // One line of JSON for each version. The API of crates.io itself refuses Node's fetch.
     text('https://index.crates.io/3/c/cef'),
-    json('https://registry.npmjs.org/@huggingface/usd-web-viewer/latest'),
   ])
   const cefStable = cefBuilds.windows64.versions.filter(v => v.channel === 'stable')
     .map(v => v.cef_version.split('+')[0])
@@ -87,10 +85,6 @@ async function outdated(pretend) {
     {
       name: 'CEF', ours: cefVersion, latest: cefStable,
       how: `It carries Chromium's security fixes. The newest \`cef\` crate is ${crate}, for CEF ${crateCef}: the crate in \`apps/native/Cargo.toml\` and the hashes in \`scripts/lib/nativeCef.mjs\` change together.`,
-    },
-    {
-      name: 'usd-reader', ours: JSON.parse(readFileSync(join(root, 'vendor/usd-reader/package.json'), 'utf8')).version,
-      latest: usd.version, how: '`vendor/usd-reader/README.md` says how to update it.',
     },
   ]
   for (const name of Object.keys(pretend)) if (!libraries.some(l => l.name === name)) throw Error(`--pretend: no ${name}`)

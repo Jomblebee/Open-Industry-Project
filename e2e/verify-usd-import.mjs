@@ -11,6 +11,7 @@
 //   E) Import part takes a model file and makes a new part of it, named after the file and fitted to it
 //   F) with Merge by material off, the folder imports as its prim tree: a node per prim, named by it, the crate's
 //      body and its lid apart, so the lid can be split out and jointed
+//   G) a model that names layers and a texture on a web server imports without one request reaching that server
 //
 // The model is written here, first-party, so nothing third-party is checked in: a 60 x 40 x 30 cm crate in
 // centimetres, Z up, whose body is a payload, whose lid is a reference placed by an override, and whose sides and
@@ -19,6 +20,7 @@
 //   node e2e/verify-usd-import.mjs
 /* global process, console, window, localStorage, Buffer, TextDecoder */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
@@ -232,6 +234,52 @@ writeFileSync(join(model, 'payloads', 'lid.usda'), LID)
 writeFileSync(join(model, 'textures', 'paint.png'), checkerPng())
 writeFileSync(join(dir, 'grey_slab.usda'), SLAB)
 
+// A server that lets any page read it, so only the reader's own guard keeps the import away from it.
+const outsideHits = []
+const outside = createServer((req, res) => {
+  outsideHits.push(req.url)
+  res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' })
+  res.end(req.url.endsWith('.png') ? checkerPng() : SLAB)
+})
+await new Promise((done) => outside.listen(0, '127.0.0.1', done))
+const outsideUrl = `http://127.0.0.1:${outside.address().port}`
+mkdirSync(join(dir, 'web'))
+writeFileSync(join(dir, 'web', 'web.usda'), `#usda 1.0
+(
+    defaultPrim = "Web"
+    metersPerUnit = 1
+    upAxis = "Y"
+    subLayers = [@${outsideUrl}/sub.usda@]
+)
+def Xform "Web"
+{
+    def Mesh "Local" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [${QUADS}]
+        point3f[] points = [${box(1, 1, 1)}]
+        texCoord2f[] primvars:st = [${ST}] (
+            interpolation = "faceVarying"
+        )
+        rel material:binding = </Web/Painted>
+    }
+    def "Remote" (
+        prepend references = @${outsideUrl}/part.usda@
+    )
+    {
+    }
+${surface('/Web/Painted', `                color3f inputs:diffuseColor.connect = </Web/Painted/Tex.outputs:rgb>`, `
+            def Shader "Tex"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @${outsideUrl}/paint.png@
+                float3 outputs:rgb
+            }`)}
+}
+`)
+
 // ---- the gate -------------------------------------------------------------------------------------------------
 
 const { url: URL, vite } = await startServer()
@@ -374,6 +422,16 @@ try {
     check('F  each material is still written once', g.materials.map((m) => m.name).sort().join() === 'Painted,Red,Rubber', g.materials.map((m) => m.name).join(', '))
   } else check('F  the node is a mesh of an embedded GLB', false, JSON.stringify(t))
   await page.waitForFunction(() => window.__oip.assetsBusy?.() === false, null, { timeout: 60000 })
+
+  // G: the folder has the root and nothing else; every other file it names is on the server above
+  await page.getByTestId('usd-folder-input').setInputFiles(join(dir, 'web'))
+  await options.waitFor({ timeout: 5000 })
+  await page.getByTestId('usd-convert').click()
+  const webDone = page.locator('.inspector-hint', { hasText: /^Imported web\.usda|^Could not import|^Nothing to import/ })
+  await webDone.waitFor({ timeout: 60000 })
+  const webText = (await webDone.textContent()) ?? ''
+  check('G  a model that names files on a web server imports what was picked', /^Imported web\.usda/.test(webText), webText)
+  check('G  ...and nothing is requested from that server', outsideHits.length === 0, outsideHits.join(', '))
 
   // E: Import part takes a model file and makes a new part of it, named after the file, opened at its options
   await page.evaluate(() => window.__oip.controller.closePartScene())

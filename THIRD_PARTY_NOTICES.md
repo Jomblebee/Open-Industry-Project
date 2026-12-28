@@ -149,7 +149,7 @@ The primary ones:
 | Rust libm 0.2.16 (portable math for part scripts, machine poses and guided physics) | [MIT and upstream notices](engine/motion/libm-LICENSE.txt) |
 | Draco decoder (draco3dgltf) | Apache-2.0 |
 | occt-import-js (STEP import: Open CASCADE Technology compiled to WebAssembly, a lazy worker chunk) | LGPL-2.1 |
-| @huggingface/usd-web-viewer (the local-only worker in `vendor/usd-reader` composes USD in Rust via WebAssembly on demand. Its `THIRD_PARTY_LICENSES` lists the Rust crates inside) | MIT (the crates inside: each used under MIT) |
+| @huggingface/usd-web-viewer (only its worker, which composes USD in Rust via WebAssembly on demand, kept off the network by `src/editor/usdReader.worker.ts`. Its `THIRD_PARTY_LICENSES` lists the Rust crates inside) | MIT (the crates inside: permissive licenses, most of them MIT) |
 | meshoptimizer simplifier (USD import's reduced detail, a lazy chunk; Copyright Arseny Kapoulkine) | MIT |
 | yaml (the YAML files a xacro robot description reads, a lazy chunk) | ISC |
 

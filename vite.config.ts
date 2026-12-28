@@ -208,6 +208,18 @@ const assetVersions = (() => {
   }
 })()
 
+/** @huggingface/usd-web-viewer says that none of its modules has side effects. Its worker sets `onmessage` and exports
+ *  nothing, so the build would leave an empty file where editor/usdReader.worker.ts loads it. */
+function keepUsdReader(): Plugin {
+  return {
+    name: 'oip-keep-usd-reader',
+    transform: {
+      filter: { id: /usd-web-viewer[\\/]dist[\\/]esm[\\/]worker\.js$/ },
+      handler: (code) => ({ code, map: null, moduleSideEffects: true }),
+    },
+  }
+}
+
 export default defineConfig({
   // Commit time orders builds for collab rooms (collab/schema.ts ROOM_BUILD_META) so an older tab goes view-only
   // rather than overwrite fields it cannot read. 0 without git disables the check.
@@ -349,11 +361,13 @@ export default defineConfig({
   // meshoptimizer: the USD importer's simplifier (editor/usdImport.ts), the same case as occt-import-js.
   optimizeDeps: {
     include: ['iwer', 'occt-import-js', 'meshoptimizer'],
+    // It finds its WebAssembly beside its own file, and pre-bundling moves that file (editor/usdReader.worker.ts).
+    exclude: ['@huggingface/usd-web-viewer'],
   },
   server: { headers: coiHeaders, watch: devWatch },
   preview: { headers: coiHeaders },
   // the worker builds only collect for the licenses file: the page build, which they finish before, writes it
-  worker: { format: 'es', plugins: () => [workerEntries(), bundledLicenses()] },
+  worker: { format: 'es', plugins: () => [workerEntries(), keepUsdReader(), bundledLicenses()] },
   build: {
     target: 'es2022',
     // The browsers with a native CSS light-dark() (src/editor/appearance.ts). Below them Lightning CSS

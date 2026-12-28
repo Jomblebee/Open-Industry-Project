@@ -1,7 +1,7 @@
 # Dependency update PRs. Every bump still has to pass CI and be merged by hand, so the npm folders get one grouped
 # PR a month, and an update that needs its own decision is listed under `ignore` with what would lift it. Security
-# advisories are checked separately on every PR (scripts/audit-deps.mjs). What no package manager lists (libplctag, CEF,
-# the vendored USD reader) and advisories in the Rust crates are checked every week (upstream.yml).
+# advisories are checked separately on every PR (scripts/audit-deps.mjs). What no package manager lists (libplctag and
+# CEF) and advisories in the Rust crates are checked every week (upstream.yml).
 version: 2
 updates:
   # The workflows pin every action to a commit SHA (with its tag in a comment); Dependabot keeps

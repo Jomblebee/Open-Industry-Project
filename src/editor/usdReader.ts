@@ -78,7 +78,7 @@ export async function readUsd(
   const local = new Map([...files].map(([path, file]) => [localKey(path), file]))
   if (!local.has(localKey(root))) throw new Error(`Missing USD root layer ${root}`)
   const url = 'local:///' + localKey(root).split('/').map(encodeURIComponent).join('/')
-  const worker = new Worker(new URL('../../vendor/usd-reader/esm/worker.js', import.meta.url), { type: 'module' })
+  const worker = new Worker(new URL('./usdReader.worker.ts', import.meta.url), { type: 'module' })
   const images = new Map<string, ImageBitmap>()
   const geometries = new Map<number, Geometry & Arrays>()
   const warnings: Warning[] = []

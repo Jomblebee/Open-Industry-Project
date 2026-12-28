@@ -26,9 +26,6 @@ const LICENSE_FILE = /^(licen[sc]e|copying|notice|thirdpartynotices|third_party_
 /** The package a module id belongs to: its folder under the LAST node_modules, or null for the app's own code. */
 export function packageRootOf(id) {
   const clean = id.replace(/^\0+/, '').split('?')[0].replaceAll('\\', '/')
-  const reader = '/vendor/usd-reader'
-  const vendored = clean.lastIndexOf(reader + '/')
-  if (vendored >= 0) return clean.slice(0, vendored + reader.length)
   const at = clean.lastIndexOf('/node_modules/')
   if (at < 0) return null
   const rest = clean.slice(at + '/node_modules/'.length).split('/')
