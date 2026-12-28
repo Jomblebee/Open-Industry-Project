@@ -4,8 +4,11 @@ use oip_world::ProjectPlan;
 use serde_json::json;
 use std::time::Instant;
 
-pub fn run(project: ProjectPlan, batches: u32, count: Option<u64>) -> Result<(), String> {
+pub fn run(project: ProjectPlan, batches: u32, count: Option<u64>, awake: bool) -> Result<(), String> {
     let mut run = project.start()?;
+    if awake {
+        run.keep_awake();
+    }
     let hz = u64::from(run.world().hz());
     let steps = count.unwrap_or(hz);
     if steps == 0
@@ -27,7 +30,7 @@ pub fn run(project: ProjectPlan, batches: u32, count: Option<u64>) -> Result<(),
             "usPerStep":micros,
             "physicsUs":(physics-before_physics).as_secs_f64()*1e6 / steps as f64,
             "plcUs":(plc-before_plc).as_secs_f64()*1e6 / steps as f64,
-            "scans":world.scans(), "products":world.products(),
+            "asleep":world.sleeping_parts(), "scans":world.scans(), "products":world.products(),
             "checkpoint":world.checkpoint()?,
         }));
     }

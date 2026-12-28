@@ -5,6 +5,8 @@ use grips::{change, hold};
 const HEIGHT: f64 = 1.8;
 const RADIUS: f64 = 0.3;
 const HALF: f64 = (HEIGHT - 2. * RADIUS) / 2.;
+/// Half the size of the walking person.
+pub(crate) const PERSON: [f64; 3] = [RADIUS, HEIGHT / 2., RADIUS];
 
 #[derive(Clone)]
 struct Carry {
@@ -87,6 +89,7 @@ impl Cargo {
             }
             Holder::Pin => {}
         }
+        self.edits += 1;
         hold(self.world, &mut self.boxes, id, kind, true)
     }
 
@@ -115,6 +118,7 @@ impl Cargo {
             self.sample()?;
         }
         let id = self.boxes[row].id;
+        self.edits += 1;
         hold(self.world, &mut self.boxes, id, kind, false)
     }
 
@@ -224,6 +228,7 @@ impl Cargo {
                 let item = &self.boxes[row];
                 if item.holder == Holder::Pilot {
                     let id = item.id;
+                    self.edits += 1;
                     hold(self.world, &mut self.boxes, id, Holder::Pilot, true)?;
                 }
             }

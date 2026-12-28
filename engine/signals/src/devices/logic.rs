@@ -11,6 +11,20 @@ pub(super) struct Logic {
     program: Arc<Program>,
     registers: Box<[f64]>,
     io: Box<[f64]>,
+    timing: Timing,
+}
+
+/// What the last scan was waiting for.
+#[derive(Clone, Default)]
+struct Timing {
+    /// Something other than a running timer changed.
+    changed: bool,
+    /// A timer ran out, so the outputs can differ from the scan before.
+    finished: bool,
+    /// The elapsed-time registers of the running timers.
+    running: Vec<usize>,
+    /// Scans until the first of them is due.
+    left: f64,
 }
 
 /// Checked code plus the initial values for one placement. A project plan
@@ -45,6 +59,7 @@ impl LogicImage {
             program: self.program,
             registers: self.registers,
             io,
+            timing: Timing::default(),
         }
     }
 }
@@ -70,8 +85,44 @@ impl Logic {
 
     pub(super) fn step(&mut self, dt: f64) -> u32 {
         let (inputs, outputs) = self.io.split_at_mut(self.program.inputs);
-        let again = scan(&self.program.code, &mut self.registers, inputs, outputs, dt);
-        SELECTED | if again { AGAIN } else { 0 }
+        let timing = &mut self.timing;
+        timing.running.clear();
+        timing.left = f64::INFINITY;
+        timing.finished = false;
+        timing.changed = scan(
+            &self.program.code,
+            &mut self.registers,
+            inputs,
+            outputs,
+            dt,
+            timing,
+        );
+        SELECTED
+            | if timing.changed || !timing.running.is_empty() {
+                AGAIN
+            } else {
+                0
+            }
+    }
+
+    /// How many scans can be left out while only timers run. The last two
+    /// before a timer is due are kept, since the estimate can round either way.
+    fn idle_scans(&self) -> Option<u64> {
+        let t = &self.timing;
+        if t.changed || t.finished || t.running.is_empty() || !self.program.clocks.skippable {
+            return None;
+        }
+        Some((t.left - 2.).max(0.) as u64)
+    }
+
+    /// Add the time of the scans left out one step at a time. A single
+    /// multiplication rounds differently and could move the due step.
+    fn catch_up(&mut self, scans: u64, dt: f64) {
+        for &slot in &self.timing.running {
+            for _ in 0..scans {
+                self.registers[slot] += dt;
+            }
+        }
     }
 }
 
@@ -102,6 +153,7 @@ fn scan(
     inputs: &[f64],
     outputs: &mut [f64],
     dt: f64,
+    timing: &mut Timing,
 ) -> bool {
     let mut again = false;
     let bit = |v: bool| v as u8 as f64;
@@ -142,8 +194,12 @@ fn scan(
                 let enabled = r[a] != 0.;
                 let elapsed = if enabled { r[b] + dt } else { 0. };
                 let done = enabled && elapsed + dt * 1e-9 >= r[c];
+                timing.finished |= done && r[b] != r[c];
                 r[b] = if done { r[c] } else { elapsed };
-                again |= enabled && !done;
+                if enabled && !done {
+                    timing.running.push(b);
+                    timing.left = timing.left.min((r[c] - elapsed) / dt);
+                }
                 bit(done)
             }
             20 => {
@@ -180,7 +236,7 @@ fn scan(
                 }
                 for i in a..b {
                     r[dst] = i as f64;
-                    again |= scan(body, r, inputs, outputs, dt);
+                    again |= scan(body, r, inputs, outputs, dt, timing);
                 }
                 continue;
             }
@@ -239,8 +295,12 @@ impl Plan {
     /// An online edit preserves the bound input and output buffers.
     pub fn install_logic(&mut self, index: usize, edit: LogicImage) {
         let logic = self.rows[index].logic.as_mut().expect("prepared logic row");
+        let mut registers = edit.registers;
+        // The run can have moved on since the edit was prepared.
+        registers[..edit.program.fields].copy_from_slice(logic.fields());
         logic.program = edit.program;
-        logic.registers = edit.registers;
+        logic.registers = registers;
+        logic.timing = Timing::default();
     }
 
     /// A new binding can change parameters and I/O. The caller must have
@@ -309,6 +369,17 @@ impl Plan {
 
     pub fn logic_step(&mut self, index: usize, dt: f64) -> Option<u32> {
         Some(self.rows.get_mut(index)?.logic.as_mut()?.step(dt))
+    }
+
+    /// Scans of this row that can be left out while its inputs hold.
+    pub fn logic_idle_scans(&self, index: usize) -> Option<u64> {
+        self.rows.get(index)?.logic.as_ref()?.idle_scans()
+    }
+
+    pub fn logic_catch_up(&mut self, index: usize, scans: u64, dt: f64) {
+        if let Some(logic) = self.rows.get_mut(index).and_then(|r| r.logic.as_mut()) {
+            logic.catch_up(scans, dt);
+        }
     }
 
     pub fn logic_state(&self, index: usize, out: &mut [f64]) -> bool {

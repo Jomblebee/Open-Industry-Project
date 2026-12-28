@@ -29,6 +29,7 @@ mod rig;
 mod scene;
 mod sensors;
 pub mod session;
+mod sleep;
 mod snapshot;
 pub use snapshot::WorldSnapshot;
 #[cfg(test)]
@@ -485,13 +486,14 @@ impl World {
         if self.guided.as_mut().is_some_and(|g| g.use_part(id)) || self.cargo.use_feed(id) {
             return Ok(());
         }
-        if let Some(part) = self.parts.iter_mut().find(|p| p.id == id) {
+        if let Some((row, part)) = self.parts.iter_mut().enumerate().find(|(_, p)| p.id == id) {
             let operated = match &mut part.behavior {
                 Behavior::Device(d) => d.operate(),
                 Behavior::Controller => part.rig.as_mut().is_some_and(|r| r.operate()),
                 _ => false,
             };
             if operated {
+                self.bus.sleep.wake(row);
                 return Ok(());
             }
         }
@@ -551,16 +553,27 @@ impl World {
         self.guided_frame = false;
         let world = self.contact_id();
         let bus = &mut self.bus;
+        bus.sleep.wake_due(self.steps);
+        bus.sleep.sense(&self.cargo, self.steps);
         bus.begin_step();
         self.components.wake.started.clear();
-        for &i in &self.components.machines {
+        let mut from = 0;
+        while let Some(i) = bus.sleep.next_machine(from) {
+            from = i + 1;
             let p = &mut self.parts[i];
+            let missed = bus.sleep.missed(i, self.steps);
+            if missed != 0
+                && let Behavior::Device(d) = &mut p.behavior
+            {
+                d.catch_up(missed, dt);
+            }
             p.sensors
                 .weigh(world, &mut self.cargo, &mut self.grid, dt)?;
             let readings = p.sensors.sample(world, &self.cargo, &mut self.grid);
             let frame = &mut p.frame;
             let published = frame.tags.len();
             let part_start = self.cargo.boxes.len();
+            let stamp = self.cargo.stamp();
             let mut velocity = [0.; 3];
             match &mut p.behavior {
                 Behavior::Feed(slot) => self.cargo.step(*slot, bus, dt, frame)?,
@@ -670,16 +683,29 @@ impl World {
             if published != frame.tags.len() {
                 bus.tag_revision = bus.tag_revision.wrapping_add(1);
             }
+            if bus.sleep.stale(&self.cargo) {
+                bus.sleep.sense(&self.cargo, self.steps);
+            }
+            if bus.sleep.able(i) && stamp == self.cargo.stamp() {
+                bus.rest(i, p, self.steps, &self.cargo);
+            }
         }
+        self.pass_time();
         self.capture_flow();
         self.components.wake.apply(world, &self.cargo);
         self.drive_controls()?;
-        for &i in &self.components.rigs {
+        let sleep = &mut self.bus.sleep;
+        let mut from = 0;
+        while let Some(i) = sleep.next_rig(from) {
+            from = i + 1;
             let p = &mut self.parts[i];
             let r = p.rig.as_mut().unwrap();
             r.drive(world)?;
             r.grip(&mut self.cargo, &p.id)?;
             p.sensors.update(r);
+            if r.parked() {
+                sleep.park_rig(i);
+            }
         }
         self.integrate()
     }

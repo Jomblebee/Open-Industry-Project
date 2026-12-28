@@ -231,6 +231,7 @@ impl Placement {
             return Ok(false);
         }
         let handle = self.world.contact_id();
+        previous.world.rouse();
         let part = &mut self.world.parts[0];
         if !part.transfer_from(
             &mut previous.world.parts[0],

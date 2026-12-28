@@ -19,6 +19,7 @@ use std::{
 mod grips;
 pub(crate) use grips::GripPort;
 mod holds;
+pub(crate) use holds::PERSON;
 mod parcels;
 use parcels::Parcels;
 pub(crate) mod loads;
@@ -26,6 +27,7 @@ pub(crate) mod loads;
 mod tests;
 mod variant_feed;
 mod weighing;
+pub(crate) use weighing::Weight;
 
 #[derive(Clone, Deserialize)]
 struct Piece {
@@ -394,6 +396,8 @@ pub struct Cargo {
     pub layout_revision: u64,
     pub(super) sample_revision: u64,
     changed: i32,
+    /// Counts writes to a product that keep every body and pose.
+    edits: u64,
     last_cull: u64,
 }
 
@@ -415,6 +419,44 @@ impl Cargo {
                 .any(|b| b.unit_id.as_deref() == Some(id) || b.spec.part_id.as_deref() == Some(id))
     }
 
+    /// Differs after any change a part makes to the cargo.
+    pub(crate) fn stamp(&self) -> [u64; 3] {
+        [
+            self.layout_revision,
+            self.sample_revision,
+            self.edits + self.grip_revision,
+        ]
+    }
+
+    /// The rows that moved since `stamp`, or None if anything else may have
+    /// changed. A soft parcel can change shape without moving.
+    pub(crate) fn moved(&self, stamp: [u64; 3], rows: &mut Vec<u32>) -> Option<()> {
+        let now = self.stamp();
+        if self.layout_changed
+            || (now[0], now[2]) != (stamp[0], stamp[2])
+            || !self.parcels.ids().is_empty()
+        {
+            return None;
+        }
+        let count = usize::try_from(self.changed_since(stamp[1])).ok()?;
+        rows.clear();
+        if count != 0 {
+            physics::with_buffers(self.world, |b| {
+                rows.extend_from_slice(&b.factory.changes()[..count]);
+            })?;
+        }
+        Some(())
+    }
+
+    pub(crate) fn awake(&self, item: &Product) -> bool {
+        physics::active(self.world, item.body)
+    }
+
+    /// A soft parcel changes shape while its body is awake.
+    pub(crate) fn reshaping(&self, item: &Product) -> bool {
+        self.parcels.active(item) && self.awake(item)
+    }
+
     pub(crate) fn mass(&self, row: usize) -> Option<f64> {
         let item = self.boxes.get(row)?;
         (item.anchor == 0
@@ -434,6 +476,7 @@ impl Cargo {
                 return Err("Cannot update product mass".into());
             }
             Arc::make_mut(&mut item.spec).mass = kg;
+            self.edits += 1;
         }
         Ok(())
     }
@@ -471,6 +514,7 @@ impl Cargo {
             parcels,
             layout_revision: 0,
             sample_revision: 0,
+            edits: 0,
             changed: -1,
             last_cull: 0,
             geometry: Session::default(),
@@ -520,6 +564,8 @@ impl Cargo {
     }
 
     pub(super) fn mark_hit(&mut self, row: usize, key: &str, value: Value) {
+        let written = self.boxes[row].marks.as_deref().and_then(|m| m.get(key)) == Some(&value);
+        self.edits += u64::from(!written);
         let anchor = self.boxes[row].anchor;
         if anchor == 0 {
             self.boxes[row].set_mark(key, &value);

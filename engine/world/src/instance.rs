@@ -115,6 +115,11 @@ impl Instance {
         &self.world
     }
 
+    /// See `World::keep_awake`.
+    pub fn keep_awake(&mut self) {
+        self.world.keep_awake();
+    }
+
     fn ready(&self) -> Result<(), String> {
         if self.failed {
             return Err("Instance failed. Start a new run or restore an earlier state.".into());

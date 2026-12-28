@@ -119,6 +119,7 @@ impl Input {
             bus.external.push(None);
             bus.outputs.len() - 1
         });
+        bus.watch_part(pin);
         Self {
             pin,
             driven: driven.contains_key(name),
@@ -195,6 +196,7 @@ struct Wake {
     refresh: bool,
     // A second writer can overwrite a sleeping row's last sample.
     republish: bool,
+    part: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -203,6 +205,9 @@ pub(crate) struct Bus {
     // membership or a new controller/solver binds the process image.
     pub tag_revision: u64,
     readers: Subscriptions,
+    pub sleep: crate::sleep::Sleep,
+    /// The part whose ports are being bound, if it can sleep.
+    binding: Option<usize>,
     wake: Vec<Wake>,
     writers: Vec<usize>,
     transient: Vec<usize>,
@@ -245,6 +250,7 @@ impl Bus {
         let row = self.wake.len();
         self.wake.push(Wake {
             run: true,
+            part: self.binding,
             ..Wake::default()
         });
         row
@@ -253,21 +259,55 @@ impl Bus {
     pub fn watch(&mut self, pin: usize, row: usize) {
         if pin != OPEN {
             self.readers.watch(pin, row);
+            self.watch_part(pin);
+        }
+    }
+
+    fn watch_part(&mut self, pin: usize) {
+        if let Some(part) = self.binding {
+            self.sleep.watch(pin, part);
         }
     }
 
     pub fn writer(&mut self, pin: usize, row: usize) {
         if self.writers[pin] != OPEN {
             self.shared(pin);
-            self.wake[row].republish = true;
+            self.republish(row);
         }
         self.writers[pin] = row;
     }
 
     fn shared(&mut self, pin: usize) {
-        if let Some(w) = self.wake.get_mut(self.writers[pin]) {
-            w.republish = true;
+        if self.writers[pin] < self.wake.len() {
+            self.republish(self.writers[pin]);
         }
+    }
+
+    fn republish(&mut self, row: usize) {
+        let wake = &mut self.wake[row];
+        if !wake.republish {
+            wake.republish = true;
+            if let Some(part) = wake.part {
+                self.sleep.bar(part);
+            }
+        }
+    }
+
+    /// True if no script writes this sample and no other sleeping part keeps it.
+    pub fn sole_writer(&self, pin: usize) -> bool {
+        pin == OPEN || (self.writers[pin] == OPEN && !self.sleep.keeps(pin))
+    }
+
+    /// Where a number goes. None is a text, which has no retained sample.
+    pub fn numeric_pin(&self, pin: Physical, value: &Value) -> Option<usize> {
+        if value.is_string() {
+            return None;
+        }
+        Some(match pin {
+            Physical::Open => OPEN,
+            Physical::Scalar(i) => i,
+            Physical::Text(i) => self.texts[i].scalar,
+        })
     }
 
     pub fn poll(&mut self, row: usize) -> (bool, bool) {
@@ -280,6 +320,7 @@ impl Bus {
         for row in self.readers.readers(pin) {
             self.wake[row].run = true;
         }
+        self.sleep.signal(pin);
     }
 
     pub(super) fn finish(&mut self) {
@@ -298,11 +339,13 @@ impl Bus {
             text.live = false;
             text.network = false;
         }
-        if self.wake.is_empty() {
+        if self.wake.is_empty() && !self.sleep.holds() {
             self.samples.fill(Signal::default());
         } else {
             for &slot in &self.transient {
-                self.samples[slot] = Signal::default();
+                if !self.sleep.keeps(slot) {
+                    self.samples[slot] = Signal::default();
+                }
             }
         }
     }
@@ -376,9 +419,20 @@ impl Bus {
         }
     }
 
+    /// Write the new count of a sleeping conveyor. The part holds these pins.
+    pub fn count(&mut self, frame: &crate::Frame, field: usize, pin: usize) {
+        if let Some((_, value)) = frame.tags.get_index(field) {
+            self.samples[pin] = Signal::read(value);
+        }
+    }
+
     pub fn publish(&mut self, pin: usize, sample: Signal) {
         if pin != OPEN {
             self.shared(pin);
+            if let Some(part) = self.sleep.keeper(pin) {
+                self.sleep.bar(part);
+                self.sleep.yield_count(pin);
+            }
             self.samples[pin] = sample;
         }
     }
@@ -464,9 +518,12 @@ impl Bus {
             return;
         }
         let before = self.command(pin);
+        let connected = self.external[pin].is_some();
         self.external[pin] = value;
         if before.to_bits() != self.command(pin).to_bits() {
             self.notify(pin);
+        } else if connected != self.external[pin].is_some() {
+            self.sleep.signal(pin);
         }
     }
 
@@ -500,6 +557,8 @@ impl Bus {
             let old = std::mem::take(&mut self.outputs[pin]);
             if self.external[pin].is_none() && old.value.to_bits() != 0 {
                 self.notify(pin);
+            } else {
+                self.sleep.signal(pin);
             }
         }
     }
@@ -594,6 +653,8 @@ impl Bus {
                     }
                 } else if sample.kind == last.kind {
                     continue;
+                } else {
+                    self.sleep.signal(i);
                 }
                 *value = sample.json();
             }
@@ -606,6 +667,8 @@ impl Bus {
             if next.value.to_bits() != self.outputs[i].value.to_bits() && self.external[i].is_none()
             {
                 self.notify(i);
+            } else if next.kind != self.outputs[i].kind {
+                self.sleep.signal(i);
             }
             self.outputs[i] = next;
         }
@@ -614,7 +677,14 @@ impl Bus {
 
 impl World {
     pub(crate) fn bind_bus(&mut self) {
+        self.rouse();
         let mut bus = Bus {
+            sleep: crate::sleep::Sleep::new(
+                &self.parts,
+                &self.components.machines,
+                &self.components.rigs,
+                self.bus.sleep.off,
+            ),
             tag_revision: self.bus.tag_revision.wrapping_add(1),
             ..Bus::default()
         };
@@ -631,7 +701,8 @@ impl World {
             plc.bind_bus(&mut bus, &labels);
         }
         self.cargo.bind_feeds(&mut bus, &self.driven, &self.parts);
-        for part in &mut self.parts {
+        for (row, part) in self.parts.iter_mut().enumerate() {
+            bus.binding = bus.sleep.able(row).then_some(row);
             if let Behavior::Feed(slot) = &mut part.behavior {
                 *slot = self.cargo.feed_row(&part.id).unwrap_or(OPEN);
             }
@@ -654,6 +725,7 @@ impl World {
                 }
             }
         }
+        bus.binding = None;
         if let Some(line) = &mut self.guided {
             line.bind_bus(&mut bus, &self.driven, &self.parts);
         }

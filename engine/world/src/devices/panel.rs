@@ -18,6 +18,8 @@ pub(super) struct Button {
     cap: Field,
     light: Field,
     state: [f64; 22],
+    /// The last step changed nothing the next one reads.
+    still: bool,
 }
 
 #[derive(Clone)]
@@ -79,6 +81,7 @@ impl Panel {
                     cap: Field::from("cap"),
                     light: Field::from("cap"),
                     state: d,
+                    still: false,
                 })
             }
             ("camera", "") => {
@@ -140,6 +143,16 @@ impl Panel {
         }
     }
 
+    /// Another tick with the same signals would change nothing.
+    pub(super) fn still(&self, plan: &Plan) -> bool {
+        match self {
+            Self::Button(b) => b.still,
+            Self::Camera { .. } => true,
+            Self::Tower(_) => self.idle(plan),
+            Self::Scanner(_) => false,
+        }
+    }
+
     pub(super) fn can_operate(&self) -> bool {
         matches!(self, Self::Tower(_) | Self::Button(_))
     }
@@ -177,6 +190,7 @@ impl Panel {
 
 impl Button {
     fn tick(&mut self, dt: f64, used: bool, frame: &mut Frame, bus: &Bus) -> Result<(), String> {
+        let before = self.state.map(f64::to_bits);
         let d = &mut self.state;
         d[0] = dt;
         d[1] = f64::from(used);
@@ -190,6 +204,7 @@ impl Button {
         if !builtin::step(4, d) {
             return Err("Invalid button state".into());
         }
+        self.still = before == d.map(f64::to_bits);
         if let Some(value) = self.cap.get_mut(&mut frame.sub_poses)
             && (pose[1] == 0.) == (d[21] == 0.)
         {

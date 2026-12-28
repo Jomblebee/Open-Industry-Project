@@ -244,7 +244,14 @@ fn bulk_loops_match_element_execution_including_final_temporaries() {
         let mut bulk = scalar.clone();
         for i in 2..28 {
             scalar[120] = i as f64;
-            assert!(!scan(body, &mut scalar, &[], &mut [], 0.1));
+            assert!(!scan(
+                body,
+                &mut scalar,
+                &[],
+                &mut [],
+                0.1,
+                &mut Timing::default()
+            ));
         }
         let selected = vector::batch(&mut bulk, 120, 2..28, body);
         assert_eq!(selected, expect);

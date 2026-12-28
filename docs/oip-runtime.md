@@ -207,6 +207,59 @@ Held numeric field inputs replace only the selected cells while the PLC
 samples them. The bus restores the underlying image after the releases,
 including a fault. A held cell never requires its whole writer to run again.
 
+### Sleeping parts
+
+In the general contact loop, a whole part can also leave the step. The
+[awake list](../engine/world/src/sleep.rs) holds the parts to visit, in scene
+order. A part leaves it when its last visit shows that the next one would
+change nothing: its script has settled, its buttons, lamps and joints are at
+rest and its outputs are published. It returns in the same step when
+
+- a PLC output or link value it reads changes or connects,
+- a timer in its script is due,
+- a product changes where one of its sensors reaches,
+- someone operates it, or the scene, a script or the wiring is edited.
+
+A running timer does not keep a part awake if the script reads only its done
+bit. The part returns two steps before the timer ends, and the skipped steps are added
+one at a time so the timer ends on the same step. A script that reads the elapsed
+time runs on every step.
+
+For sensors, a [table](../engine/world/src/sleep/watch.rs) keeps each product as it
+was last seen: its place, holder, marks, mass and product. It is compared at the start of
+a step and after each part that changes the cargo. A difference wakes the parts
+whose beams, zones or load cells reach the old or the new place, so a later part
+sees a new mark or removal in the same step. A walking person wakes beams in the
+same way. Parts elsewhere stay asleep, and a product standing still in a beam does
+not keep the sensor awake.
+
+After a step that only moved products, the comparison covers the ones in the
+solver's change list, so finished pallets cost nothing. Code that changes a product
+without moving it must raise a count in `Cargo::stamp`. Debug builds check this
+against the whole table. A sensor woken soon after it fell asleep stays awake for a few
+steps, so one on a busy belt is not put away and brought back on every step.
+
+Some states keep a part awake: a loaded scale, an awake product near a scale, a
+closed gripper, an effect acting on cargo in a zone and a zone that reports the age
+of what is in it. An outlet can sleep after it has counted a product. Its displayed
+rate is still refreshed on each step. If the rate is a signal, the outlet stays awake.
+
+A conveyor sleeps while it is stopped or running at a steady speed. The belt surface
+keeps its speed, so products still ride on it. The conveyor returns when its run
+or speed signal changes and stays for the whole ramp. Its encoder cannot wait,
+since the PLC may read every pulse, so the step advances the distance and pulse of
+each sleeping conveyor without running the rest of it. A script that reads its own
+encoder keeps the conveyor awake while it moves.
+
+A flex conveyor, turntable, servo, text port, barcode scanner or cargo source
+stays awake. So does a part that shares an
+output signal with another, because placement order decides the value. The
+industrial line loop has its own list of parts and does not use this one.
+
+The results equal those of a run that visits every part. `oip-headless --wake-all-parts`
+makes such a run for comparison, and [the tests](../engine/world/src/sleep/tests.rs)
+compare every step.
+
 A PLC text input can also read a Boolean or numeric sensor. At binding it
 retains the matching scalar slot. Each release converts the current sample
 to the destination string type and length. This includes a sleeping part's

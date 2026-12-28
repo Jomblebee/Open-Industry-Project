@@ -512,3 +512,50 @@ fn a_scaled_magazine_holds_and_drops_its_stock_at_the_scaled_places() {
         assert!((at[0] - 0.5).abs() < 0.001 && (at[1] - height).abs() < 0.001, "{held:?}");
     }
 }
+
+#[test]
+fn replacing_a_belt_while_others_sleep_gives_the_same_run_as_keeping_them_awake() {
+    let counted = |id: &str, z: f64| {
+        let mut row = belt(id, [0., 0.8, z], 4.);
+        row["params"]["encoderTag"] = format!("{id}_count").into();
+        row
+    };
+    let rows = |first: bool, z: f64| {
+        let mut rows = vec![];
+        if first {
+            rows.push(belt("first", [0., 0.8, -4.], 4.));
+        }
+        rows.extend([
+            counted("moved", z),
+            counted("still", 8.),
+            part("box", "a", [1., 1.1, z], json!({})),
+            pusher(),
+        ]);
+        Value::from(rows)
+    };
+    let mut run = Run::new(rows(true, 3.));
+    let mut awake = Run::new(rows(true, 3.));
+    awake.world.keep_awake();
+    // Deleting the first row moves every sleeping part to another place in the list.
+    for edit in [None, Some(rows(false, 3.)), Some(rows(false, 4.)), Some(rows(true, 4.))] {
+        if let Some(edit) = edit {
+            assert!(run.world.sleeping_parts() > 0);
+            run.update(edit.clone());
+            awake.update(edit);
+        }
+        for _ in 0..90 {
+            run.seconds(1. / HZ as f64);
+            awake.seconds(1. / HZ as f64);
+            assert_eq!(run.world.hashes().unwrap(), awake.world.hashes().unwrap());
+            for (a, b) in run.world.parts.iter().zip(&awake.world.parts) {
+                assert_eq!(a.id, b.id);
+                assert_eq!(a.frame.tags, b.frame.tags, "{}", a.id);
+            }
+        }
+        assert_eq!(awake.world.sleeping_parts(), 0);
+    }
+    let still = run.world.parts.iter().find(|p| p.id == "still").unwrap();
+    let count = still.frame.tags["still_count"].as_f64().unwrap();
+    // Six seconds at 1 m/s, less the start-up ramp.
+    assert!(count > 0., "{count}");
+}

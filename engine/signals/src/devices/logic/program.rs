@@ -19,6 +19,45 @@ pub(super) struct Program {
     pub outputs: usize,
     registers: usize,
     pub code: Box<[Instruction]>,
+    pub clocks: Clocks,
+}
+
+/// Whether a part can sleep through this program's running timers. It is
+/// derived from the code, so two programs with the same code are equal.
+#[derive(Default)]
+pub(super) struct Clocks {
+    pub skippable: bool,
+}
+
+impl PartialEq for Clocks {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Clocks {}
+
+impl Hash for Clocks {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
+}
+
+/// A register an instruction reads or writes. Operands an operation ignores
+/// are zero, which is also a valid register, so they must not count.
+fn touches(&[op, dst, a, b, c]: &Instruction, register: u32) -> bool {
+    let span = |base: u32, count: u32| (base..base + count).contains(&register);
+    let any = |list: &[u32]| list.contains(&register);
+    match op {
+        0 | 1 | 22 | 33 => any(&[dst]),
+        2 | 3 | 20 | 23 | 28..=30 | 37 | 38 => any(&[dst, a]),
+        4..=15 | 17 | 18 | 24 | 25 | 39 => any(&[dst, a, b]),
+        21 => any(&[a]),
+        31 => any(&[dst, b]) || span(a, c),
+        32 => any(&[a, b]) || span(dst, c),
+        34 => span(dst, b),
+        35 => span(a, b),
+        36 => span(dst, b) || span(a, b),
+        _ => any(&[dst, a, b, c]),
+    }
 }
 
 #[derive(Default)]
@@ -34,7 +73,7 @@ thread_local! {
 }
 
 impl Pool {
-    fn intern(&mut self, program: Program) -> Option<Arc<Program>> {
+    fn intern(&mut self, mut program: Program) -> Option<Arc<Program>> {
         let mut hasher = DefaultHasher::new();
         program.hash(&mut hasher);
         let key = hasher.finish();
@@ -44,6 +83,7 @@ impl Pool {
             return Some(old);
         }
         program.check(&program.code, 0)?;
+        program.clocks.skippable = program.clocks_are_private();
         let program = Arc::new(program);
         if self.additions >= (self.entries.len() / 2).max(128) {
             self.entries.retain(|_, weak| weak.strong_count() != 0);
@@ -92,8 +132,32 @@ impl Program {
             outputs,
             registers,
             code: code.into_boxed_slice(),
+            clocks: Clocks::default(),
         };
         PROGRAMS.with_borrow_mut(|pool| pool.intern(program))
+    }
+
+    /// True when each timer runs once a scan and nothing else in the program
+    /// can see its elapsed time.
+    fn clocks_are_private(&self) -> bool {
+        let mut loop_end = 0;
+        for (i, inst) in self.code.iter().enumerate() {
+            let [op, _, _, slot, count] = *inst;
+            if op == 33 {
+                loop_end = loop_end.max(i + 1 + count as usize);
+            }
+            if op == 19 {
+                let mut others = self.code.iter().enumerate().filter(|&(j, _)| j != i);
+                let [_, done, enable, _, preset] = *inst;
+                if i < loop_end
+                    || [done, enable, preset].contains(&slot)
+                    || others.any(|(_, other)| touches(other, slot))
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn check(&self, mut code: &[Instruction], depth: usize) -> Option<usize> {

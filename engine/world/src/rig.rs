@@ -601,6 +601,23 @@ impl Rig {
         Ok(())
     }
 
+    /// Nothing but the part's own commands can move this rig.
+    pub(super) fn can_rest(&self) -> bool {
+        matches!(self.controller, Controller::External)
+            && !self.mobile
+            && self.magazines.is_empty()
+    }
+
+    /// Every gripper is open and empty, so none can gain or lose a load.
+    pub(super) fn hands_idle(&self) -> bool {
+        self.mechanism.grips.iter().all(|g| !g.closed && !g.held)
+    }
+
+    /// The bodies are parked and another drive would do nothing.
+    pub(super) fn parked(&self) -> bool {
+        self.settled == 2 && !self.mechanism.dirty && !self.moved_last
+    }
+
     pub fn moved_last(&self) -> bool {
         self.moved_last
     }

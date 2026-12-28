@@ -564,6 +564,7 @@ impl SceneEdits {
         if world.contact.is_none() {
             return Ok(false);
         }
+        world.rouse();
         let Some(prepared) = self.prepare_apply(world, edit, catalog)? else {
             return Ok(false);
         };
@@ -571,6 +572,7 @@ impl SceneEdits {
         Ok(true)
     }
 
+    /// It takes script state from the live parts. Call `World::rouse` first.
     /// None when this edit needs the other host. A preview belongs to a gesture
     /// that has not ended, so it only takes the edits that cost next to nothing.
     pub(crate) fn prepare_apply(
@@ -1161,6 +1163,7 @@ impl SceneEdits {
             recipes,
         } = prepared;
         world.settle_scans()?;
+        world.rouse();
         // A wiring edit retains both the live bodies and the writer's position.
         // Removing and appending it can change which PLC input wins a shared tag.
         let mut rebind = !wires.is_empty();

@@ -118,6 +118,7 @@ impl World {
         // The pending PLC release sees the last completed image. A second
         // command at this boundary cannot release the controller twice.
         self.settle_scans()?;
+        self.rouse();
         if let Some(id) = edit.0["id"].as_str() {
             self.reloaded_scripts.insert(id.to_owned(), edit.0.clone());
         }

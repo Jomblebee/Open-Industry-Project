@@ -202,6 +202,17 @@ impl ZonePort {
         }
     }
 
+    /// The same cargo and signals would leave everything as it is. The age of an
+    /// item grows with time, and an effect acts on every step it is on.
+    pub fn still(&self) -> bool {
+        self.rows.is_empty()
+            && self.ids.is_empty()
+            && match &self.action {
+                Action::Read(read) => read.items == 0. || read.age.name.is_empty(),
+                _ => true,
+            }
+    }
+
     pub fn apply(&mut self, cargo: &mut crate::Cargo, rig: Option<&Rig>) -> Result<(), String> {
         if self.rows.is_empty() {
             return Ok(());

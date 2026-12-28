@@ -54,6 +54,7 @@ fn run() -> Result<(), String> {
     let mut program = None;
     let mut count = None;
     let mut benchmark = None;
+    let mut awake = false;
     let mut sequence = None;
     let mut state = None;
     let mut watch = Vec::new();
@@ -94,6 +95,7 @@ fn run() -> Result<(), String> {
                         .map_err(|_| "expected a benchmark sample count")?,
                 );
             }
+            "--wake-all-parts" => awake = true,
             "--steps" => {
                 count = Some(
                     arg()?
@@ -116,7 +118,7 @@ fn run() -> Result<(), String> {
             )?),
             "--help" | "-h" => {
                 println!(
-                    "oip-headless [--world FILE | --project PATH] [--program FILE.st] [--steps N] [--use STEP:PART] [--input STEP:TAG=VALUE] [--watch NAME]... [--state FILE]\noip-headless --project PATH --benchmark SAMPLES [--steps N] [--program FILE.st]\noip-headless --project PATH --sample-part INTERVALS.json\noip-headless --validate-project PATH\noip-headless --test-project PATH [--case N | --test FILE] [--experiment VARIANTS.json]\noip-headless --world FILE --test FILE [--experiment VARIANTS.json]"
+                    "oip-headless [--world FILE | --project PATH] [--program FILE.st] [--steps N] [--use STEP:PART] [--input STEP:TAG=VALUE] [--watch NAME]... [--state FILE] [--wake-all-parts]\noip-headless --project PATH --benchmark SAMPLES [--steps N] [--program FILE.st] [--wake-all-parts]\noip-headless --project PATH --sample-part INTERVALS.json\noip-headless --validate-project PATH\noip-headless --test-project PATH [--case N | --test FILE] [--experiment VARIANTS.json]\noip-headless --world FILE --test FILE [--experiment VARIANTS.json]"
                 );
                 return Ok(());
             }
@@ -153,6 +155,9 @@ fn run() -> Result<(), String> {
     {
         return Err("--benchmark requires --project with optional --steps and --program".into());
     }
+    if awake && (validate || suite.requested()) {
+        return Err("--wake-all-parts applies to a run or a benchmark".into());
+    }
     if suite.requested()
         && (validate
             || count.is_some()
@@ -185,7 +190,7 @@ fn run() -> Result<(), String> {
         }
         let project = document.bind(source)?;
         if let Some(n) = benchmark {
-            return benchmark::run(project, n, count);
+            return benchmark::run(project, n, count, awake);
         }
         if suite.requested() {
             return suite.run(project);
@@ -212,6 +217,9 @@ fn run() -> Result<(), String> {
         }
         World::with_program(plan, source.as_deref())?
     };
+    if awake {
+        world.keep_awake();
+    }
     let loaded = started.elapsed();
     let hz = u64::from(world.hz());
     let steps = count.unwrap_or(90 * hz);

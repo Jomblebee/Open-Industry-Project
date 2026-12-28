@@ -92,6 +92,10 @@ impl CargoPort {
         }
     }
 
+    pub(super) fn still(&self) -> bool {
+        self.pending.is_none()
+    }
+
     fn typed(&self, x: f64) -> Value {
         if self.kind == 1 {
             Value::Bool(x != 0.)

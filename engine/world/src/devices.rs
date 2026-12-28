@@ -50,6 +50,12 @@ fn signal(tags: &Fields, name: &str) -> f64 {
     tags.get(name).map_or(0., number)
 }
 
+/// Items per minute, counting the step in progress.
+fn rate(total: f64, step: u64, hz: u32) -> f64 {
+    let hz = f64::from(hz);
+    total / (step as f64 / hz + 1. / hz) * 60.
+}
+
 mod logic;
 pub(super) use logic::Template as LogicTemplate;
 use logic::{Logic, Script};
@@ -256,6 +262,10 @@ pub struct Device {
 struct LogicIo {
     row: Option<usize>,
     pending: bool,
+    /// The script asked to run again only because a timer is running.
+    timed: bool,
+    /// The last tick left nothing for another one to change.
+    still: bool,
     #[cfg(test)]
     scans: usize,
     outputs: HashMap<String, usize>,
@@ -354,6 +364,104 @@ impl Device {
     pub(super) fn install_logic(&mut self, edit: oip_signals::devices::LogicImage) {
         self.plan.install_logic(self.components.len() - 1, edit);
         self.io.pending = true;
+    }
+
+    /// Whether this device can ever leave the step loop. It must depend only on
+    /// signals, timers, its own motion and the cargo its sensors reach.
+    pub(super) fn can_rest(&self) -> bool {
+        let logic = self.components.iter().filter(|c| c.code == LOGIC).count();
+        !self.has_source
+            && logic <= 1
+            && !matches!(self.panel.as_deref(), Some(Panel::Scanner(_)))
+            && self.components.iter().all(|c| match &c.op {
+                Operation::Logic(_)
+                | Operation::Bank(_)
+                | Operation::Actuator(_)
+                | Operation::Position(_)
+                | Operation::Light { .. }
+                | Operation::Surface { .. }
+                | Operation::Beam { .. }
+                | Operation::Cargo(_)
+                | Operation::Zone(_)
+                | Operation::LoadCell(_)
+                | Operation::Sink(_) => true,
+                Operation::Row(row) => row.speed.is_none(),
+                _ => false,
+            })
+    }
+
+    /// Steps this device can be left out of the loop while its signals hold.
+    /// Read it after the tick has collected its outputs.
+    pub(super) fn rest(&self) -> Option<u64> {
+        let io = &self.io;
+        if !io.still || (io.row.is_some() && io.pending) {
+            return None;
+        }
+        if io.timed {
+            return self.plan.logic_idle_scans(self.logic_row()?);
+        }
+        Some(u64::MAX)
+    }
+
+    /// The script reads this part's own signal by name.
+    pub(super) fn reads_own(&self, name: &str) -> bool {
+        self.io.local.contains_key(name)
+    }
+
+    /// An outlet's rate is a count over the time since the start, so it falls
+    /// on every step after the first product.
+    pub(super) fn rate_falls(&self) -> bool {
+        self.sink
+            .is_some_and(|row| matches!(&self.components[row].op, Operation::Sink(s) if s.total != 0.))
+    }
+
+    pub(super) fn refresh_rate(&mut self, frame: &mut Frame, step: u64, hz: u32) {
+        if let Some(row) = self.sink
+            && let Operation::Sink(sink) = &mut self.components[row].op
+        {
+            sink.rate = rate(sink.total, step, hz);
+            sink.output
+                .publish(frame, sink.total, sink.rate, sink.cycle);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn script_state(&self) -> Vec<u64> {
+        let rows: Vec<_> = (0..self.components.len()).map(|i| i as f64).collect();
+        let words = self.plan.save_image(&rows, rows.len());
+        words.into_iter().map(f64::to_bits).collect()
+    }
+
+    fn logic_row(&self) -> Option<usize> {
+        self.components.iter().position(|c| c.code == LOGIC)
+    }
+
+    /// Account for the steps the device was left out of.
+    pub(super) fn catch_up(&mut self, steps: u64, dt: f64) {
+        if self.io.timed
+            && let Some(row) = self.logic_row()
+        {
+            self.plan.logic_catch_up(row, steps, dt);
+        }
+    }
+
+    /// The numeric signals this device publishes from outside its script. The
+    /// bus clears them each step, so it has to hold them for a resting part.
+    pub(super) fn physical_pins<'a>(
+        &'a self,
+        frame: &'a Frame,
+        bus: &'a Bus,
+    ) -> impl Iterator<Item = Option<usize>> + 'a {
+        let io = &self.io;
+        let silent = frame.tags.len() == io.outputs.len() && io.local.is_empty();
+        io.physical
+            .iter()
+            .filter(move |_| !silent)
+            .filter(|(_, pin, _)| !matches!(pin, Physical::Open))
+            .map(|&(i, pin, _)| {
+                let (_, value) = frame.tags.get_index(i)?;
+                bus.numeric_pin(pin, value)
+            })
     }
 
     pub(crate) fn retire_tags(&mut self) {
@@ -794,6 +902,7 @@ impl Device {
         let only = sink.only.as_str();
         let mut count = 0.;
         let mut age = 0.;
+        let steps = hz;
         let hz = hz as f64;
         let now = cargo.step_count as f64 / hz;
         for &index in rows {
@@ -815,7 +924,7 @@ impl Device {
             self.plan.physical_result()[1],
         ];
         sink.total = total;
-        sink.rate = total / (now + 1. / hz) * 60.;
+        sink.rate = rate(total, cargo.step_count, steps);
         sink.cycle = if total > 0. { seconds / total } else { 0. };
     }
 
@@ -849,6 +958,8 @@ impl Device {
             frame.tags = tags;
         }
         let used = std::mem::take(&mut self.used);
+        self.io.still = false;
+        let mut still = !used;
         if let Some(eye) = &mut self.presence {
             let input = self.components[0].command;
             let control = if input.driven() {
@@ -859,19 +970,24 @@ impl Device {
             let ray = sensors.measure(self.components[0].beam);
             let input = (control, ray.hit, ray.distance);
             if eye.last == Some(input) {
+                self.io.still = true;
                 return Ok(());
             }
             eye.last = Some(input);
         }
         if let Some(panel) = &mut self.panel {
             self.mark_scanned = panel.tick(&mut self.plan, frame, dt, used, sensors, bus)?;
+            still &= panel.still(&self.plan);
         }
         if self.has_source {
             self.plan.advance_sources(dt);
         }
         let (read, repeat, publish) = if let Some(row) = self.io.row {
             let (read, publish) = bus.poll(row);
-            (read, std::mem::take(&mut self.io.pending), publish)
+            let pending = std::mem::take(&mut self.io.pending);
+            still &= !read && !pending && !publish;
+            let timed = std::mem::take(&mut self.io.timed);
+            (read, pending || timed, publish)
         } else {
             (true, true, false)
         };
@@ -902,6 +1018,7 @@ impl Device {
                 let at = axis.axis.get(&frame.joints).map_or(0., number);
                 let (next, flags) =
                     oip_signals::devices::position_drive(at, target, axis.min, axis.max, speed, dt);
+                still &= next.to_bits() == at.to_bits();
                 axis.axis.set(&mut frame.joints, next);
                 axis.position.set(&mut frame.tags, next * axis.scale);
                 axis.arrived.set(&mut frame.tags, flags & HIGH != 0);
@@ -933,10 +1050,12 @@ impl Device {
             }
             if let Operation::Cargo(port) = &mut component.op {
                 port.publish(tag, frame);
+                still &= port.still();
                 continue;
             }
             if let Operation::Zone(port) = &mut component.op {
                 port.publish(frame);
+                still &= port.still();
                 continue;
             }
             if let Operation::Text(port) = &mut component.op {
@@ -959,6 +1078,7 @@ impl Device {
             if let Operation::Sink(sink) = &mut component.op {
                 sink.output
                     .publish(frame, sink.total, sink.rate, sink.cycle);
+                still &= !sink.remove && (sink.total == 0. || sink.output.rate_is_local());
                 continue;
             }
             if let Operation::Surface {
@@ -993,7 +1113,11 @@ impl Device {
                         .plan
                         .logic_step(row, dt)
                         .ok_or("Invalid logic command")?;
-                    self.io.pending |= flags & AGAIN != 0;
+                    // A scan that repeats only for its timers leaves the rest
+                    // of the part where the scan before left it.
+                    self.io.timed = self.plan.logic_idle_scans(row).is_some();
+                    self.io.pending |= flags & AGAIN != 0 && !self.io.timed;
+                    still &= self.io.timed;
                     ran = true;
                     #[cfg(test)]
                     {
@@ -1092,8 +1216,10 @@ impl Device {
                 if !self.plan.execute(&mut data, 1, dt) {
                     return Err("Invalid lamp command".into());
                 }
+                let testing = (data[1] as u32) & AGAIN != 0;
+                still &= !testing;
                 if single {
-                    self.io.pending = (data[1] as u32) & AGAIN != 0;
+                    self.io.pending = testing;
                 }
                 bank.value.set(&mut frame.values, data[2]);
                 for (i, name) in bank.lamps.iter_mut().enumerate() {
@@ -1166,10 +1292,9 @@ impl Device {
             } else {
                 component.on
             };
-            component.position = component
-                .stroke
-                .advance(component.position, on, dt)
-                .position;
+            let before = component.position;
+            component.position = component.stroke.advance(before, on, dt).position;
+            still &= before.to_bits() == component.position.to_bits();
             let speed = component.auxiliary.or(bus, actuator.speed);
             let fpm = actuator.fpm;
             let flags = self.plan.component_actuator(
@@ -1223,6 +1348,7 @@ impl Device {
                 *value = next;
             }
         }
+        self.io.still = still;
         Ok(())
     }
 }

@@ -228,6 +228,10 @@ pub struct Drive {
     origin: [f64; 3],
     belt_span: Option<[f64; 2]>,
     moving: bool,
+    /// The last ramp step left the speed as it was.
+    held: bool,
+    /// The last tick left nothing for another one to change but the encoder.
+    still: bool,
     zoned: Vec<f64>,
     now: f64,
     /// The deck this drive was given by name, in a part with several.
@@ -458,6 +462,8 @@ impl Drive {
             origin,
             belt_span: None,
             moving: false,
+            held: false,
+            still: false,
             now: 0.,
             deck: String::new(),
             others: Vec::new(),
@@ -729,12 +735,38 @@ impl Drive {
             *decel,
             dt,
         );
+        self.held = self.speed.map(f64::to_bits) == Some(value.to_bits());
         self.speed = Some(value);
         let [signed, on, rate, fpm] = sample(&mut self.samples, [value, m.sign, *rated, *unit]);
         imperial.set(&mut frame.values, fpm);
         speed.set(&mut frame.values, signed);
         running.set(&mut frame.tags, on != 0.);
         velocity.set(&mut frame.tags, rate);
+    }
+
+    /// Whether this drive can ever leave the step loop. A flex conveyor and a
+    /// turntable keep timers and positions of their own.
+    pub(super) fn can_rest(&self) -> bool {
+        matches!(self.config.mode, Mode::Plain | Mode::Surface { .. })
+            && self.others.iter().all(Self::can_rest)
+    }
+
+    /// The next tick would write the same surfaces and wake no load.
+    pub(super) fn still(&self) -> bool {
+        self.still && self.others.iter().all(Self::still)
+    }
+
+    /// Call `each` with the encoder signals that change while the drive is still.
+    pub(super) fn counts(&self, each: &mut impl FnMut(&str)) {
+        if let Some(e) = &self.encoder
+            && self.speed.unwrap_or(0.) != 0.
+        {
+            each(&e.distance.name);
+            each(&e.pulse.name);
+        }
+        for drive in &self.others {
+            drive.counts(each);
+        }
     }
 
     pub(super) fn publish_encoder(&mut self, frame: &mut Frame, dt: f64) {
@@ -795,6 +827,7 @@ impl Drive {
         if let Some(setpoint) = self.fixed_speed {
             let target = if self.run.enabled(bus) { setpoint } else { 0. };
             if self.speed == Some(target) && !self.republish {
+                self.still = true;
                 return Ok(());
             }
             self.republish = false;
@@ -922,14 +955,23 @@ impl Drive {
             }
             Mode::Plain => {}
         }
+        let surface = matches!(m.mode, Mode::Surface { .. });
         let start = resolve_drive(&mut h, &mut self.rows, kind, speed, m.cos, m.sin, m.radius);
         self.orient_surface(world)?;
+        let before = (frame.speed.map(f64::to_bits), self.moving);
+        self.still = !start && (self.held || !surface);
         if start {
             started.extend(&self.bodies);
         }
         frame.speed = Some(h[0]);
         self.moving = h[1] != 0.;
+        // Several drives share the frame's speed and each of them writes it.
+        self.still &= self.moving == before.1
+            && (self.mixed && !self.others.is_empty()
+                || !self.deck.is_empty()
+                || before.0 == Some(h[0].to_bits()));
         for (i, row) in self.rows.as_chunks::<14>().0.iter().enumerate() {
+            self.still &= row[7] == 0. && self.zoned[i].to_bits() == row[5].to_bits();
             self.zoned[i] = row[5];
             if !start
                 && row[7] != 0.
@@ -957,6 +999,7 @@ impl Drive {
                     f[6] = row[2];
                 }
                 if old != *f {
+                    self.still = false;
                     bridge::with_buffers(world, |b| *b.factory.drive_mut(slot) = *f);
                 }
             }

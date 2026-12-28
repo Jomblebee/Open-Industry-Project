@@ -150,6 +150,11 @@ impl SinkFields {
         }
     }
 
+    /// The rate is shown on the part and is not a signal.
+    pub fn rate_is_local(&self) -> bool {
+        self.tags[1].name.is_empty()
+    }
+
     pub fn publish(&mut self, frame: &mut Frame, count: f64, rate: f64, cycle: f64) {
         for ((field, tag), value) in self
             .displays

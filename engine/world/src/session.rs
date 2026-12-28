@@ -424,6 +424,7 @@ impl<P: Output> Run<P> {
     /// Edit the running machines. False when the edit needs the other host.
     fn edit_scene(&mut self, msg: &Value) -> Result<bool, String> {
         self.motion.stop();
+        self.world.rouse();
         let catalog = self.motion.catalog();
         if let Some(edits) = &mut self.edits {
             let Some(prepared) = edits.prepare_apply(&self.world, msg, catalog)? else {

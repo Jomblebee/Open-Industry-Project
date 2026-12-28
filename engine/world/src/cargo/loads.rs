@@ -147,6 +147,7 @@ impl Cargo {
             } else {
                 let unit = &units[*index as usize];
                 if !unit.marks.is_empty() {
+                    self.edits += 1;
                     let shared = Arc::new(unit.marks.clone());
                     for &row in rows {
                         let item = &mut self.boxes[row as usize];
@@ -237,6 +238,7 @@ impl Cargo {
         if join {
             for row in self.join_load(rows)? {
                 self.boxes[row].mark("wrapped");
+                self.edits += 1;
             }
         }
         Ok(())
@@ -257,6 +259,7 @@ impl Cargo {
         let base = &mut self.boxes[anchor];
         if base.anchor != 0 && base.load.is_none() && base.spec.caps & LOAD_BASE != 0 {
             base.load = self.load_types.get(&base.spec.product).cloned();
+            self.edits += 1;
         }
         if self.layout_changed {
             self.sample()?;

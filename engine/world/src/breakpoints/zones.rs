@@ -92,6 +92,8 @@ impl Zones {
 
 impl World {
     pub(super) fn watch_zones(&mut self, config: &Value) -> Result<(), String> {
+        // A watched zone lists its cargo when its part is visited.
+        self.rouse();
         let watches = &mut self.monitors.zones;
         let mut prior: HashMap<_, _> = watches
             .rules
@@ -136,6 +138,7 @@ impl World {
     }
 
     pub(crate) fn rewatch_zones(&mut self) {
+        self.rouse();
         self.monitors.events.invalidate_driven();
         let watches = &self.monitors.zones;
         if watches.rules.is_empty() || self.guided.is_some() {

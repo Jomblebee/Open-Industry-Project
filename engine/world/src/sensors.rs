@@ -1,7 +1,8 @@
 use crate::{
     Tags,
-    cargo::{Cargo, Holder, Product},
+    cargo::{Cargo, Holder, Product, Weight},
 };
+use crate::sleep::watch::Area;
 use oip_cargo_geometry::host as geo;
 use oip_contact::bridge;
 use serde::Deserialize;
@@ -13,9 +14,7 @@ struct LoadCell {
     body: u32,
     half: [f64; 3],
     #[serde(skip)]
-    kg: f64,
-    #[serde(skip)]
-    touching: bool,
+    read: Weight,
 }
 
 /// Resolve a physical beam or a bank of rays once when binding a device.
@@ -221,11 +220,11 @@ impl Zone {
 
 impl Sensors {
     pub fn contact(&self, index: usize) -> bool {
-        self.load_cells[index].touching
+        self.load_cells[index].read.touching
     }
 
     pub fn load_cell(&self, index: usize) -> f64 {
-        self.load_cells[index].kg
+        self.load_cells[index].read.kg
     }
 
     pub(super) fn weigh(
@@ -238,7 +237,7 @@ impl Sensors {
         if !self.load_cells.is_empty() {
             grid.refresh(world, cargo);
             for cell in &mut self.load_cells {
-                (cell.kg, cell.touching) = cargo.weigh(cell.body, cell.half, grid.radius, dt)?;
+                cell.read = cargo.weigh(cell.body, cell.half, grid.radius, dt)?;
             }
         }
         Ok(())
@@ -449,6 +448,46 @@ impl Sensors {
 
     pub(super) fn has_queries(&self) -> bool {
         self.has_beams() || !self.zones.is_empty()
+    }
+
+    pub(super) fn reads_cargo(&self) -> bool {
+        self.has_queries() || !self.load_cells.is_empty()
+    }
+
+    /// A loaded scale also reads the load's speed, so it is weighed every step.
+    /// A product set down on a scale can start to touch it without moving, so
+    /// an awake one near the deck counts as well.
+    pub(super) fn scales_empty(&self) -> bool {
+        let mut cells = self.load_cells.iter().map(|c| c.read);
+        cells.all(|r| r.settled && r.kg == 0. && !r.touching)
+    }
+
+    pub(super) fn weighs(&self) -> bool {
+        !self.load_cells.is_empty()
+    }
+
+    /// The space each sensor reads. A product outside all of them by more than
+    /// its own size cannot change a reading.
+    pub(super) fn areas(&self) -> Vec<Area> {
+        let beams = self.beams.iter().map(|b| {
+            let end = std::array::from_fn(|i| b.origin[i] + b.dir[i] * b.range);
+            Area::around(b.origin, [0.; 3]).join(Area::around(end, [0.; 3]))
+        });
+        let zones = self.zones.iter().map(|z| {
+            let reach = if z.inv.is_some() {
+                [(z.hx * z.hx + z.hy * z.hy + z.hz * z.hz).sqrt(); 3]
+            } else {
+                let turned = |a: f64, b: f64| (z.hx * a).abs() + (z.hz * b).abs();
+                [turned(z.cos, z.sin), z.hy, turned(z.sin, z.cos)]
+            };
+            Area::around([z.cx, z.cy, z.cz], reach)
+        });
+        // A load can stack to any height above the deck.
+        let cells = self.load_cells.iter().map(|c| {
+            let r = c.half[0].hypot(c.half[1]).hypot(c.half[2]);
+            Area::around(c.read.at, [r, f64::INFINITY, r])
+        });
+        beams.chain(zones).chain(cells).collect()
     }
 
     pub(super) fn has_beams(&self) -> bool {

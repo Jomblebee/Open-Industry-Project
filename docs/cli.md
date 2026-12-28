@@ -577,6 +577,8 @@ Never hand-edit scene.json; these go through the same checks the editor does.
   for machine-readable results. For your own project run
   `oip-headless --project path.oip --benchmark 7 --steps 1000`. This warms up
   for one simulated second and measures seven consecutive 1,000-step batches.
+  `asleep` counts the parts left out of the last step. Add `--wake-all-parts` to
+  visit every part. The checkpoints must stay the same.
 - **`node scripts/bench-oip-frames.mjs`** compares full and compact editor frames
   from the Wasm engine for settled arrays, one change and 10,000 changes.
   A second set of runs uses two controllers with 10,000 inputs and 10,000

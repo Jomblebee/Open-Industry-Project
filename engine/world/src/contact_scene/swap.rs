@@ -643,6 +643,8 @@ impl SceneEdits {
             _side,
         } = swap;
         world.settle_scans()?;
+        // The parts change places below, and sleep is kept by place.
+        world.rouse();
         // Loads that wait for the first step name their pieces by row.
         if world.cargo.pending_units() {
             world.cargo.seed()?;

@@ -31,6 +31,16 @@ impl geo::ContactQuery for Contacts {
     }
 }
 
+/// What one load cell reads.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Weight {
+    pub kg: f64,
+    pub touching: bool,
+    /// No product near the deck is awake in the solver.
+    pub settled: bool,
+    pub at: [f64; 3],
+}
+
 impl Cargo {
     pub(crate) fn weigh(
         &mut self,
@@ -38,7 +48,7 @@ impl Cargo {
         half: [f64; 3],
         radius: f64,
         dt: f64,
-    ) -> Result<(f64, bool), String> {
+    ) -> Result<Weight, String> {
         let world = self.world;
         let platform = physics::with_buffers(world, |b| b.factory.state(deck))
             .flatten()
@@ -49,6 +59,7 @@ impl Cargo {
         let n = usize::try_from(near).unwrap_or(self.boxes.len());
         let mut data = Vec::with_capacity(10 + 16 * n);
         let mut touching = false;
+        let mut settled = true;
         data.extend(platform.position.map(f64::from));
         data.extend(platform.rotation.map(f64::from));
         data.extend(half);
@@ -61,10 +72,12 @@ impl Cargo {
                 }
                 let id = item.body;
                 touching = touching || b.factory.touching(id, deck);
+                let active = b.factory.active(id);
+                settled &= !active;
                 let state = b.factory.state(id).expect("live cargo body");
                 data.extend([
                     f64::from(id),
-                    f64::from(b.factory.active(id)),
+                    f64::from(active),
                     f64::from(state.mass),
                     f64::from(state.linear[1]),
                     f64::from(state.center[0]),
@@ -77,6 +90,11 @@ impl Cargo {
         let kg = self.geometry.command(Group::Scales, &mut data, || {
             geo::weigh_in(&Contacts(world), deck, dt)
         });
-        Ok((kg, touching))
+        Ok(Weight {
+            kg,
+            touching,
+            settled,
+            at: platform.position.map(f64::from),
+        })
     }
 }
