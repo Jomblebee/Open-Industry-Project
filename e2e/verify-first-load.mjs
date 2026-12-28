@@ -134,13 +134,14 @@ async function main() {
 
     // ── 1. renderer chunks in one parallel round
     // The page requests the linked or script simulation worker when the
-    // project opens. Only the model decoder belongs to renderer startup.
+    // project opens, and the worker that poses stopped machines. Only the
+    // model decoder belongs to renderer startup.
     const binaries = r.res.filter(x => /\/oip_(renderer|webgl)_bg.*\.wasm$/.test(x.u))
     const expected = channel === 'webgl' ? 'oip_webgl_bg' : 'oip_renderer_bg'
     if (r.backend.toLowerCase() !== channel || binaries.length !== 1 || !binaries[0].u.includes(expected)) {
       fails.push('Expected one ' + channel + ' renderer binary. Loaded ' + binaries.map(x => x.u).join(', '))
     }
-    const NOT_RENDERER_BOOT = /workbox|registerSW|\/(?:native\.)?worker-|draco_/
+    const NOT_RENDERER_BOOT = /workbox|registerSW|\/(?:(?:native|rest)\.)?worker-|draco_/
     const entryEnd = Math.max(0, ...r.res.filter((x) => /\/assets\/app-.*\.js$/.test(x.u)).map((x) => x.e))
     const rendererChunks = r.res.filter(
       (x) => /\/assets\/.*\.js$/.test(x.u) && x.s >= entryEnd && x.s < r.coverAt && !NOT_RENDERER_BOOT.test(x.u) && pageRequested.has(x.u),
