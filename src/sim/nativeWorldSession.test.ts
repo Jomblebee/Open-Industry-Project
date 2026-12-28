@@ -284,7 +284,8 @@ describe('native editor simulation', () => {
     expect(run.sent.at(-1)).not.toHaveProperty('nativeSignatures')
     const refresh = { type: 'update' as const, scene: { ...scene, packages: [stale] }, syncPackages: true }
     await run.send(refresh)
-    expect(run.legacy).toContainEqual(refresh)
+    expect(run.sent.at(-1)).toEqual(refresh)
+    expect(run.legacy).toEqual([])
     await run.send({ ...play, scene: refresh.scene })
     expect(run.sent.at(-1)).toMatchObject({ type: 'compile', scene: { sources: [{ behavior: stale.behavior }] } })
     await run.send({ type: 'updatePatch', changes: [], packages: [stale, second] })
@@ -490,7 +491,7 @@ describe('native editor simulation', () => {
     expect(sent.at(-1)).toEqual({ type: 'grabBody', bodyId: 1 })
     await send({ type: 'readRun', seq: 6 })
     expect(posted.at(-1)).toMatchObject({ log: { physics: 'industrial' } })
-    await send({ type: 'reloadPackage', pkg: { format: 4, id: 'p', name: 'P', params: {}, visual: { boxes: [] } } as never })
+    await send({ type: 'reloadPackage', pkg: { format: 4, id: 'p', name: 'P', params: {}, behavior: 'definePart({})', visual: { boxes: [] } } as never })
     expect(legacy[0]).toMatchObject({ nativeResume: { guided: true } })
   })
 

@@ -11,20 +11,6 @@ import { openWorker } from '../apps/native/headless/worker-client.mjs'
 import { existsSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-// The engine refuses these at first and accepts the plan the sandbox builds
-// for them. Remove a row once the engine compiles the setting itself. A row can
-// name one choice of a setting.
-const GUARD_CUTS = ['guardHoles', 'guardMitres', 'railCuts']
-const REBUILT = {
-  'oip.belt-conveyor': [...GUARD_CUTS, 'guardExtents', 'legRests', 'shapePreset'],
-  'oip.curved-conveyor': ['guardHoles'],
-  'oip.curved-roller-conveyor': ['guardHoles'],
-  'oip.spur-conveyor': GUARD_CUTS,
-  'oip.spur-roller-conveyor': GUARD_CUTS,
-  'oip.gantry': ['frameLength', 'frameWidth', 'frameHeight', 'mode="position"', 'speed', 'accel', 'vacuumOn', 'waypoints'],
-  'oip.stretch-wrapper': ['standHeight', 'frameColor', 'armColor', 'showBeam'],
-  'oip.vision-camera': ['mountHeight', 'reach', 'tiltDeg', 'fovDeg', 'resX', 'resY', 'fps', 'depth'],
-}
 const STEPS = 60
 const WORKERS = 4
 
@@ -97,15 +83,14 @@ try {
   const cases = []
   const part = (id, packageId, extra) =>
     ({ id, type: 'part', packageId, params: {}, position: [0, 0.8, 0], rotationY: 0, ...extra })
-  const add = (name, rebuilt, ...scene) => {
+  // A planned case runs from the plan the sandbox builds. The engine compiles the others itself.
+  const add = (name, planned, ...scene) => {
     if (only && scene[0].packageId !== only) return
     // The test spawner below borrows its settings from the box spawner, so its `item` is not known to name a product.
     const packages = definitionsUsedBy(scene, getPackage, scene.flatMap(p => p.params.item ?? []))
-    cases.push({ name, rebuilt, scene: { version: SCENE_VERSION, parts: scene, packages } })
+    cases.push({ name, planned, scene: { version: SCENE_VERSION, parts: scene, packages } })
   }
   add('tilted belt', false, part('unit', 'oip.belt-conveyor', { rotationX: 0.1 }))
-  // The engine cannot compile a raised camera, so it takes the whole scene from the rebuilt plan.
-  const raised = part('raised', 'oip.vision-camera', { position: [30, 1, 30], params: { mountHeight: 3 } })
   for (const pkg of parts) {
     const unit = part('unit', pkg.id)
     add(pkg.id, false, unit)
@@ -115,9 +100,9 @@ try {
         const params = { [spec.key]: value }
         const setting = spec.key + '=' + JSON.stringify(value)
         const name = pkg.id + ' ' + setting.slice(0, 60)
-        add(name, !!REBUILT[pkg.id]?.some(row => row === spec.key || row === setting), { ...unit, params })
+        add(name, false, { ...unit, params })
         if (packages.includes(pkg) && !hiddenParamArgs(unit, params).length)
-          add(name + ' beside a raised camera', true, { ...unit, params }, raised)
+          add(name + ' from a plan', true, { ...unit, params })
       }
     }
   }
@@ -141,7 +126,7 @@ try {
   })) {
     const feed = part('unit', 'oip.box-spawner', { position: [0, 1.6, 0], params: { ...params, boxesPerMinute: 120 } })
     add('box spawner with ' + name, false, feed)
-    add('box spawner with ' + name + ' beside a raised camera', true, feed, raised)
+    add('box spawner with ' + name + ' from a plan', true, feed)
   }
   // A script's own spawner releases through the same queue.
   registerPackage({ ...getPackage('oip.box-spawner'), id: 'test.dump', origin: undefined, behavior: `oip Dump {
@@ -185,20 +170,17 @@ try {
     } finally { world.dispose() }
   }
 
-  async function run({ name, rebuilt, scene }) {
+  async function run({ planned, scene }) {
     const commands = [{ type: 'setPaused', paused: true }]
     const worker = openWorker(exe)
     try {
-      worker.send({ type: 'compile', scene: nativeScene(scene, true), hz: 60, commands, recordInputs: true })
-      const refusal = await worker.receive('ready').then(m => { worker.guided = m.guided }, e => e.message.split('\n')[0])
-      if (refusal) {
+      if (planned) {
         const plan = await alone(() => prepareNativeWorld({ type: 'start', scene, hz: 60 }, commands))
-        if (!plan) return 'needs the compatibility worker: ' + refusal
+        if (!plan) return 'has no plan'
         worker.send({ type: 'init', plan, commands, recordInputs: true })
-        const reason = await worker.receive('ready').then(m => { worker.guided = m.guided }, e => e.message.split('\n')[0])
-        if (reason) return 'needs the compatibility worker: ' + refusal + ', then ' + reason
-        if (!rebuilt) return 'now needs a rebuilt plan: ' + refusal
-      } else if (rebuilt) return 'no longer needs a rebuilt plan. Remove it from REBUILT'
+      } else worker.send({ type: 'compile', scene: nativeScene(scene, true), hz: 60, commands, recordInputs: true })
+      const refusal = await worker.receive('ready').then(m => { worker.guided = m.guided }, e => e.message.split('\n')[0])
+      if (refusal) return 'is refused: ' + refusal
       worker.send({ type: 'step', steps: STEPS, seq: 1 })
       await worker.receive('stepped')
       // The lane solver has its own state. native-catalog.mjs checks it.

@@ -38,20 +38,33 @@ export function structureSnap(snap: PartPackage['snap']) {
   }
 }
 
-/** Identify the live definitions, including script source, independently of
- * project provenance and the editor's render assets. No part code runs here. */
+/** What the engine reads of a definition, without project provenance or the editor's render assets. */
+export function packageSource(pkg: PartPackage) {
+  const { id, format, behavior, params, geometry, materials, scriptLinks, interactive, useParam, useLinks, unit,
+    conveyor, ports, commsParam, holds, cargo, assembly } = pkg
+  return {
+    id, format, behavior: behavior.replace(/\r\n/g, '\n'), params, geometry, materials, scriptLinks, interactive, useParam,
+    useLinks, unit, conveyor, ports, commsParam, holds, cargo, assembly, snap: structureSnap(pkg.snap),
+  }
+}
+
+export function sourceSignature(source: ReturnType<typeof packageSource>): string {
+  return sha256Hex(canonicalJson(source))
+}
+
+/** Identify the live definitions, including script source. No part code runs here. */
 export function nativeScene(scene: SceneJSON, includeSources = false) {
   const sources: object[] = []
+  // A save during a run can send the script alone. Rust fills in the rest from here.
+  const library: object[] = []
   const packages = (scene.packages ?? []).map(pkg => {
-    const { id, format, behavior, params, geometry, materials, scriptLinks, interactive, useParam, useLinks, unit,
-      conveyor, ports, commsParam, holds, cargo, assembly } = pkg
-    const source = {
-      id, format, behavior: behavior.replace(/\r\n/g, '\n'), params, geometry, materials, scriptLinks, interactive, useParam,
-      useLinks, unit, conveyor, ports, commsParam, holds, cargo, assembly, snap: structureSnap(pkg.snap),
+    const source = packageSource(pkg)
+    const signature = sourceSignature(source)
+    if (includeSources && isOipScript(pkg.behavior)) {
+      if (catalogSignatures.has(signature)) library.push(source)
+      else sources.push({ ...source, name: pkg.name })
     }
-    const signature = sha256Hex(canonicalJson(source))
-    if (includeSources && !catalogSignatures.has(signature) && isOipScript(behavior)) sources.push({ ...source, name: pkg.name })
-    return { id, signature }
+    return { id: pkg.id, signature }
   })
-  return { version: scene.version, parts: scene.parts, packages, ...(sources.length ? { sources } : {}) }
+  return { version: scene.version, parts: scene.parts, packages, ...(sources.length ? { sources } : {}), ...(library.length ? { library } : {}) }
 }

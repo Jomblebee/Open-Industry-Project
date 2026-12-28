@@ -127,6 +127,7 @@ struct Worker {
     instances: instances::Instances,
     session: Option<Session<Browser>>,
     review: Option<Review>,
+    rest: crate::Rest,
 }
 
 impl Worker {
@@ -195,6 +196,9 @@ impl Worker {
         }
         if self.project.is_some() {
             return self.project_command(msg);
+        }
+        if msg["type"] == "rest" {
+            return Browser::post(self.rest.command(&msg, self.browser.catalog())?);
         }
         if self.review.is_some() || msg["type"] == "review" {
             let review = self.review.get_or_insert_default();

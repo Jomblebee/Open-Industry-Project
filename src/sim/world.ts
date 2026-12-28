@@ -851,6 +851,7 @@ export class SimWorld implements SimCore<BoxFrame> {
       kinematicCylinderQuat: (r, hh, p, q, friction) => this.bodies.addKinematicCylinderQuat(r, hh, p, q, friction),
       staticBox: (hx, hy, hz, x, y, z, rotY, friction) => this.bodies.addStaticBox(hx, hy, hz, x, y, z, rotY, friction),
       staticBoxQuat: (hx, hy, hz, p, q, friction) => this.bodies.addStaticBoxQuat(hx, hy, hz, p[0], p[1], p[2], { x: q[0], y: q[1], z: q[2], w: q[3] }, friction),
+      staticCylinderQuat: (r, hh, p, q, friction) => this.bodies.addStaticShape([{ kind: 'cylinder', half: [r, hh, r] }], p[0], p[1], p[2], 0, friction, q),
       registerConveyor: (body, entries) => this.bodies.registerConveyorBody(body, entries),
     }
     return buildRigBodies(sink, geo, pos, rotationY, scale, params, paramSpecs, inclineRad, openings, extents, guardRun, rootQuat, initial)

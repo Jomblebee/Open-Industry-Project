@@ -64,10 +64,57 @@ pub struct Dressing {
     web: Option<Web>,
 }
 
+/// A load placed during a run. Its rows are known once its pieces stand.
+pub(crate) struct Load {
+    unit: Unit,
+    /// Authored products under the load.
+    filed: Vec<String>,
+    /// Its own pieces, by their place in the additions of the edit.
+    pieces: std::ops::Range<usize>,
+}
+
+impl Load {
+    /// `first` is where the pieces of this layout start in the additions.
+    pub(crate) fn prepare(cargo: &Value, first: usize) -> Option<Self> {
+        let mut unit = Unit::deserialize(cargo["units"].get(0)?).ok()?;
+        let stock = cargo["stock"].as_array()?;
+        let filed = std::mem::take(&mut unit.filed)
+            .into_iter()
+            .map(|i| Some(stock.get(i)?["spec"]["partId"].as_str()?.to_owned()))
+            .collect::<Option<_>>()?;
+        let pieces = first..first + unit.stacked.len();
+        Some(Self {
+            unit,
+            filed,
+            pieces,
+        })
+    }
+}
+
 impl Cargo {
+    /// Join these loads with the next step, as at the start of a run.
+    /// The additions of the edit are the last `added` rows.
+    pub(crate) fn file(&mut self, loads: Vec<Load>, added: usize) {
+        let first = self.boxes.len() - added;
+        for load in loads {
+            let mut unit = load.unit;
+            unit.filed = load
+                .filed
+                .iter()
+                .filter_map(|id| {
+                    self.boxes
+                        .iter()
+                        .position(|item| item.spec.part_id.as_ref() == Some(id))
+                })
+                .collect();
+            unit.stacked = load.pieces.map(|i| first + i).collect();
+            self.units.push(unit);
+        }
+    }
+
     /// Initial unit loads use the same planner as the browser. Determine
     /// membership from the loose products before replacing any bodies.
-    pub(super) fn seed(&mut self) -> Result<(), String> {
+    pub(crate) fn seed(&mut self) -> Result<(), String> {
         let mut data = Vec::new();
         let units = std::mem::take(&mut self.units);
         for unit in &units {
@@ -350,6 +397,7 @@ impl Cargo {
                 marks.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
             let (pose, born) = (old.pose, old.born_step);
+            self.spent.extend(old.spec.part_id.clone());
             self.remove_indices([row])?;
             let body = loose_body(
                 self.world,

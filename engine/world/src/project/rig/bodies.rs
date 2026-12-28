@@ -13,7 +13,7 @@ pub(crate) fn side_walls(
 ) -> Option<(f64, Vec<GuardWall>)> {
     let links = geometry["links"].as_array()?;
     let params = Param(params);
-    let fk = super::links::bind(geometry, links, params).ok()?;
+    let fk = super::links::bind(geometry, links, params, params.scale()).ok()?;
     let root = crate::contact_scene::Placement::new(part)?;
     let mut walls = Vec::new();
     for (index, link) in links.iter().enumerate() {
@@ -69,7 +69,7 @@ pub(super) struct Bodies {
 }
 
 impl Bodies {
-    pub(super) fn packet(self, links: usize, rays: Vec<f64>) -> Vec<Value> {
+    pub(super) fn packet(self, links: usize, rays: Vec<f64>, scale: f64) -> Vec<Value> {
         // The placement pass shifts integer body ids before the target solver
         // reads this packet as f64.
         let mut packet = vec![
@@ -77,7 +77,7 @@ impl Bodies {
             links.into(),
             self.count().into(),
             (rays.len() / 7).into(),
-            1.into(),
+            scale.into(),
         ];
         packet.extend(self.mounts.into_iter().map(Value::from));
         packet.extend(rays.into_iter().map(Value::from));
@@ -163,10 +163,18 @@ impl Bodies {
                 continue;
             };
             let mut pose = fk.poses[i];
-            if let Some(array) = l.get("array") {
-                if spec.cylinder || l["bed"] == true || l["sideGuard"].is_string() {
-                    return Err("Unsupported rig array shape".into());
-                }
+            let guard = l["sideGuard"].as_str();
+            let mut mount = [i, 0, 0, 0];
+            let friction = spec.friction;
+            let offset = guard.map_or([0.; 3], |side| spec.guard_offset(side));
+            let runs = spans(row, l, spec.half[0])?;
+            if let (Some(array), None) = (l.get("array"), &runs) {
+                // Only a guard's own wall is slick. Its copies keep the link's friction.
+                spec.friction = friction;
+                let shift = rotate(pose.q, offset);
+                pose.p = std::array::from_fn(|j| pose.p[j] + shift[j]);
+                // Fixed copies share the part's turn unless the link has one of its own.
+                let own_turn = spec.cylinder || shape_turned(pose.q);
                 let magazine = l["magazine"].is_object();
                 // Each copy of a posable array has a place of its own.
                 let posed = magazine || array["posable"] == true;
@@ -177,8 +185,8 @@ impl Bodies {
                     params.copies(array)?
                 };
                 for (instance, delta) in deltas.into_iter().enumerate() {
-                    let offset = rotate(pose.q, delta);
-                    let p = std::array::from_fn(|j| pose.p[j] + offset[j]);
+                    let turned = rotate(pose.q, delta);
+                    let p = std::array::from_fn(|j| pose.p[j] + turned[j]);
                     let id = bodies.push(
                         row,
                         Pose { p, ..IDENTITY },
@@ -190,7 +198,7 @@ impl Bodies {
                     // offsets first changes solver words at right angles.
                     row["poses"][id - 1] =
                         json!({"origin":pose.p, "rotation":pose.q, "delta":delta});
-                    if moving {
+                    if moving || own_turn {
                         row["poses"][id - 1]["copy"] = true.into();
                     }
                     if posed {
@@ -199,15 +207,12 @@ impl Bodies {
                         // A fixed offset follows its link from the first sweep.
                         // Only independently posed copies need the magazine table.
                         bodies.mounts.extend([i, id, 1, bodies.offsets.len()]);
-                        bodies.offsets.extend(delta);
+                        bodies.offsets.extend([delta[0], delta[1], delta[2] + offset[2]]);
                     }
                 }
                 continue;
             }
-            let mut mount = [i, 0, 0, 0];
-            let guard = l["sideGuard"].as_str();
-            let offset = guard.map_or([0.; 3], |side| spec.guard_offset(side));
-            if let Some(runs) = spans(row, l, spec.half[0])? {
+            if let Some(runs) = runs {
                 // Only fixed decks can be cut. A split span stays at its
                 // assembled pose, outside the link's joint target table.
                 for [lo, hi] in runs {
@@ -241,20 +246,30 @@ impl Bodies {
             }
         }
         let decks: Vec<usize> = (0..links.len())
-            .filter(|&i| links[i]["conveys"] == true && links[i]["array"]["posable"] != true)
+            .filter(|&i| {
+                // Only a flat top can carry. Any other shape marked as a belt has no solid.
+                links[i]["conveys"] == true
+                    && links[i]["array"]["posable"] != true
+                    && matches!(links[i]["shape"]["kind"].as_str(), Some("box" | "frame"))
+            })
             .collect();
         for (i, link) in links.iter().enumerate() {
             if link["conveys"] == true && link["array"]["posable"] == true {
                 bodies.belts(row, link, params, fk, i)?;
             }
         }
+        let mut belts = Vec::new();
         for &i in &decks {
-            if !links[i]["array"].is_null()
-                || !matches!(links[i]["shape"]["kind"].as_str(), Some("box" | "frame"))
-            {
-                return Err("Expected non-repeated box or frame conveyors".into());
+            match links[i].get("array") {
+                Some(_) if !params.shown(&links[i]["showParam"]) => {}
+                Some(array) => {
+                    belts.extend(params.copies(array)?.into_iter().map(|d| (i, Some(d))));
+                }
+                None => belts.push((i, None)),
             }
-            bodies.deck(row, &links[i], params, fk, i, decks.len() == 1)?;
+        }
+        for &(i, delta) in &belts {
+            bodies.deck(row, &links[i], params, fk, (i, delta), belts.len() == 1)?;
         }
         let mut cells = Vec::new();
         for (i, link) in links
@@ -295,9 +310,6 @@ impl Bodies {
     fn belt_shape(row: &Value, link: &Value, params: Param) -> Result<Shape, String> {
         let mut shape = Shape::new(link, params)?;
         let surface = &row["conveyor"];
-        if surface["bed"].as_str().is_some_and(|n| n != "straight") {
-            return Err("Unsupported conveyor bed".into());
-        }
         shape.friction = match surface["frictionParam"]
             .as_str()
             .and_then(|key| params.0[key].as_f64())
@@ -380,15 +392,23 @@ impl Bodies {
         link: &Value,
         params: Param,
         fk: &Bindings,
-        i: usize,
+        (i, copy): (usize, Option<Vec3>),
         single: bool,
     ) -> Result<(), String> {
         let shape = Self::belt_shape(row, link, params)?;
-        let pose = fk.poses[i];
+        let mut pose = fk.poses[i];
         let moving = fk.moving[i];
         let id = self.push(row, pose, &shape, moving, Some(fk.names[i]))?;
+        if let Some(delta) = copy {
+            row["poses"][id - 1] =
+                json!({"origin":pose.p, "rotation":pose.q, "delta":delta, "copy":true});
+            let shift = rotate(pose.q, delta);
+            pose.p = std::array::from_fn(|j| pose.p[j] + shift[j]);
+        }
         if moving {
-            self.mounts.extend([i, id, 0, 0]);
+            self.mounts
+                .extend([i, id, usize::from(copy.is_some()), self.offsets.len()]);
+            self.offsets.extend(copy.into_iter().flatten());
         }
         let facets = row["layout"]["facets"]
             .as_array_mut()
@@ -460,6 +480,21 @@ fn append(list: &mut Value, item: Value) {
     }
 }
 
+fn shape_turned(q: [f64; 4]) -> bool {
+    q[..3].iter().any(|x| x.abs() > 1e-9)
+}
+
+fn oriented(id: &Value, p: Vec3, q: [f64; 4], half: Vec3, friction: f64) -> Value {
+    let mut data = [half[0], half[1], half[2], q[0], q[1], q[2], q[3]];
+    let tilted = oip_guided_layout::host::oriented(&mut data);
+    let mut row = json!({"id":id,"x":p[0],"y":p[1],"z":p[2],
+        "hx":data[0],"hy":data[1],"hz":data[2],"yaw":data[3],"friction":friction});
+    if tilted {
+        row["shape"] = json!({"q":q,"half":half});
+    }
+    row
+}
+
 /// Guided motion uses unrounded obstacle bounds. Keep the contact shape,
 /// visibility and copy rules, then orient before narrowing any solver words.
 pub(super) fn obstacles(
@@ -482,27 +517,22 @@ pub(super) fn obstacles(
         if l.get("sideGuard").is_some() || l.get("bed").is_some() {
             return Err("Conveyor needs a deck binding".into());
         }
-        let Shape {
-            half: [hx, hy, hz],
-            friction,
-            ..
-        } = shape;
+        let Shape { half, friction, .. } = shape;
+        let [hx, hy, hz] = half;
         let (p, q) = placement.link(fk.poses[i].p, fk.poses[i].q);
         if let Some(array) = l.get("array") {
+            let turned = shape_turned(fk.poses[i].q);
             for delta in params.copies(array)? {
                 let d = rotate(q, delta);
+                if turned {
+                    out.push(oriented(id, std::array::from_fn(|j| p[j] + d[j]), q, half, friction));
+                    continue;
+                }
                 out.push(json!({"id":id,"x":p[0]+d[0],"y":p[1]+d[1],"z":p[2]+d[2],
                     "hx":hx,"hy":hy,"hz":hz,"yaw":yaw,"friction":friction}));
             }
         } else {
-            let mut data = [hx, hy, hz, q[0], q[1], q[2], q[3]];
-            let tilted = oip_guided_layout::host::oriented(&mut data);
-            let mut row = json!({"id":id,"x":p[0],"y":p[1],"z":p[2],
-                "hx":data[0],"hy":data[1],"hz":data[2],"yaw":data[3],"friction":friction});
-            if tilted {
-                row["shape"] = json!({"q":q,"half":[hx,hy,hz]});
-            }
-            out.push(row);
+            out.push(oriented(id, p, q, half, friction));
         }
     }
     Ok(())
@@ -520,7 +550,7 @@ pub(crate) struct CargoPiece {
 pub(crate) fn cargo_pieces(geo: &Value, values: &Value) -> Result<Vec<CargoPiece>, String> {
     let links = geo["links"].as_array().ok_or("Missing cargo links")?;
     let params = Param(values);
-    let bindings = super::links::bind(geo, links, params)?;
+    let bindings = super::links::bind(geo, links, params, 1.)?;
     let mut pieces = Vec::new();
     for i in bindings.order {
         let link = &links[i];
@@ -592,7 +622,7 @@ impl Shape {
         let cylinder = shape["kind"] == "cylinder";
         let half = match shape["kind"].as_str() {
             Some("box") => params.half(shape)?,
-            Some("mesh" | "frame") if shape.get("sizeParams").is_none() => {
+            Some("mesh" | "frame") => {
                 vector(&link["collision"]["box"])?.map(|x| x / 2.)
             }
             Some("cylinder") => {

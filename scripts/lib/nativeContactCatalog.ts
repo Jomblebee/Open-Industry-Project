@@ -7,6 +7,7 @@ import { instantiatePartScript, resolvePartParams } from '../../src/core/parts/p
 import { isOipScript } from '../../src/core/parts/oipSource'
 import { compileScript } from '../../src/core/parts/oipBackend'
 import type { DrawProgram } from '../../src/core/geometry/procedural'
+import { compiledDrawings } from '../../src/core/parts/oipBuiltins.generated'
 import { oipDeclaration } from '../../src/core/parts/oipCompiler'
 import { SCENE_VERSION, type SceneJSON, type SdkPart } from '../../src/core/types'
 import { mayCompile } from '../../src/sim/beltProject'
@@ -24,6 +25,16 @@ function drawingBinding(pkg: PartPackage) {
   if (!draw) return
   // A visual-only mesh has no placement work in either solver.
   return draw.meshes.some(mesh => mesh.collision) ? draw : false
+}
+
+// A project's part can name a catalog drawing. Rust needs its solids and its lamps.
+function namedDrawing(pkg: PartPackage) {
+  const name = pkg.id.slice(pkg.id.indexOf('.') + 1).replace(/-(.)/g, (_, letter: string) => letter.toUpperCase())
+  if (!Object.hasOwn(compiledDrawings, name)) return
+  const { draw } = JSON.parse(compiledDrawings[name]!) as { draw?: DrawProgram }
+  if (draw?.meshes.some(mesh => mesh.collision)) return { name, draw }
+  const meshes = draw?.meshes.flatMap(({ lamps }) => lamps ? [{ lamps }] : [])
+  return meshes?.length ? { name, draw: { meshes } } : undefined
 }
 
 function deviceBinding(pkg: PartPackage) {
@@ -47,8 +58,8 @@ function deviceBinding(pkg: PartPackage) {
     grippers: def.grippers, program: script?.program, bindings: script?.bindings }
 }
 
-// These controllers have additional deck, magazine or reader bindings.
-// Their moving links and contact shapes still use the authored rig.
+// A setting of these machines can change the authored rig, so the engine
+// rebuilds it. Their deck, magazine, reader or servo bindings stay in the row.
 function motionRig(pkg: PartPackage) {
   if (pkg.geometry.kind !== 'rig') return
   switch (pkg.id) {
@@ -58,6 +69,9 @@ function motionRig(pkg: PartPackage) {
     case 'oip.pallet-dispenser':
     case 'oip.turntable-conveyor':
     case 'oip.flex-conveyor':
+    case 'oip.gantry':
+    case 'oip.stretch-wrapper':
+    case 'oip.vision-camera':
       return pkg.geometry
   }
 }
@@ -143,6 +157,7 @@ export async function contactCatalog(packages: PartPackage[]) {
     return { ...identities[index], name: pkg.name, authored, earlier, defaults,
       stand: stand && { param: stand[0], min: stand[1].min }, ports, tagFields, commsParam, device, ends, snap,
       motionRig: motionRig(pkg),
+      drawing: namedDrawing(pkg),
       draw: row.parts[0]?.kind === 'passive' ? drawingBinding(pkg) : undefined,
       geometry: rig ? pkg.geometry : undefined, mayGuide: mayCompile([signature(pkg)]), ...row }
   })

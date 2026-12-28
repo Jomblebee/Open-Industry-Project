@@ -1,15 +1,19 @@
 //! Bind a compiled OIP drawing to its placement and give both physics
 //! solvers the same collision meshes. Decorative drawings require no VM.
 use serde_json::{Value, json};
+use oip_part_geometry::guard_walls::GUARD_COLLISION_THICKNESS;
 use std::collections::HashSet;
 
 type Vec3 = [f64; 3];
 
-struct Solid {
-    center: Vec3,
-    half: Vec3,
-    points: Vec<Vec3>,
-    friction: f64,
+#[derive(Clone)]
+pub(crate) struct Solid {
+    pub center: Vec3,
+    pub half: Vec3,
+    pub points: Vec<Vec3>,
+    pub friction: f64,
+    /// The side of the bed a drawn guard stands on.
+    pub side: Option<i32>,
 }
 
 fn opacity(value: &Value) -> f64 {
@@ -70,7 +74,7 @@ fn points(draw: &Value, meshes: &[Value], params: &Value) -> Result<Vec<Vec<f64>
     oip_drawing::positions(&mut state, &words("code")?, &words("commands")?, &flags)
 }
 
-fn solids(draw: &Value, params: &Value) -> Result<Vec<Solid>, String> {
+pub(crate) fn solids(draw: &Value, params: &Value) -> Result<Vec<Solid>, String> {
     if draw == false {
         return Ok(Vec::new());
     }
@@ -90,9 +94,11 @@ fn solids(draw: &Value, params: &Value) -> Result<Vec<Solid>, String> {
             Some("hull") => true,
             _ => continue,
         };
-        if mesh.get("sideGuard").is_some() {
-            return Err("A side guard needs a conveyor binding".into());
-        }
+        let side = match mesh["sideGuard"].as_str() {
+            Some("left") => Some(-1),
+            Some("right") => Some(1),
+            _ => None,
+        };
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         let mut seen = HashSet::new();
@@ -136,15 +142,23 @@ fn solids(draw: &Value, params: &Value) -> Result<Vec<Solid>, String> {
                 half: [0.; 3],
                 points,
                 friction,
+                side: None,
             });
         } else {
-            let center = std::array::from_fn(|i| (lo[i] + hi[i]) / 2.);
-            let half = std::array::from_fn(|i| (hi[i] - lo[i]) / 2.);
+            let mut center: Vec3 = std::array::from_fn(|i| (lo[i] + hi[i]) / 2.);
+            let mut half: Vec3 = std::array::from_fn(|i| (hi[i] - lo[i]) / 2.);
+            // A guard is drawn as a thin sheet. Its collider grows outwards.
+            if let Some(side) = side {
+                let hz = half[2].max(GUARD_COLLISION_THICKNESS / 2.);
+                center[2] += f64::from(side) * (hz - half[2]);
+                half[2] = hz;
+            }
             boxes.push(Solid {
                 center,
                 half,
                 points,
-                friction,
+                friction: if side.is_some() { 0. } else { friction },
+                side,
             });
         }
     }
@@ -154,12 +168,20 @@ fn solids(draw: &Value, params: &Value) -> Result<Vec<Solid>, String> {
 
 pub(super) fn assemble(row: &mut Value, params: &Value) -> Result<(), String> {
     let shapes = solids(&row["draw"], params)?;
+    place(row, shapes, 1)
+}
+
+/// Add the drawn solids after the first `kept` bodies of the row.
+pub(crate) fn place(row: &mut Value, shapes: Vec<Solid>, kept: usize) -> Result<(), String> {
+    let Value::Array(mut poses) = row["poses"].take() else {
+        return Err("Missing placements".into());
+    };
+    poses.truncate(kept);
     let bodies = row["layout"]["bodies"]
         .as_array_mut()
         .ok_or("Missing layout bodies")?;
-    bodies.truncate(1);
-    let mut poses = vec![Value::Null];
-    let mut labels = Vec::new();
+    bodies.truncate(kept);
+    let mut labels: Vec<_> = (2..=kept).map(|id| json!([id, "unit"])).collect();
     for s in shapes {
         let [x, y, z] = s.center;
         let [hx, hy, hz] = s.half;
@@ -204,7 +226,6 @@ pub(super) fn assemble(row: &mut Value, params: &Value) -> Result<(), String> {
         labels.push(json!([bodies.len(), "unit"]));
     }
     labels.push(json!([1, "floor"]));
-    poses[0] = row["poses"][0].take();
     row["poses"] = Value::Array(poses);
     row["cargo"]["solids"] = Value::Array(labels);
     Ok(())

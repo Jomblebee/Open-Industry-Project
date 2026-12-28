@@ -8,6 +8,7 @@ use crate::contact_scene::conveyor::rotate;
 use bodies::Bodies;
 pub(crate) use bodies::{CargoPiece, cargo_pieces, side_walls};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 type Vec3 = [f64; 3];
 
@@ -19,7 +20,7 @@ fn vector(v: &Value) -> Result<Vec3, String> {
 struct Param<'a>(&'a Value);
 
 impl Param<'_> {
-    fn grip(self, link: &Value, grip: &Value) -> Result<Value, String> {
+    fn grip(self, link: &Value, grip: &Value, scale: f64) -> Result<Value, String> {
         if (link.get("array").is_some() && link["array"]["posable"] != true) || !grip.is_object() {
             return Err("Expected one gripper on a rig link".into());
         }
@@ -70,7 +71,7 @@ impl Param<'_> {
             }
         }
         Ok(
-            json!({"id":"unit","name":link["name"],"scale":1,"zone":grip.get("zone").is_some(),
+            json!({"id":"unit","name":link["name"],"scale":scale,"zone":grip.get("zone").is_some(),
             "half":half,"offset":offset,"reach":reach,"seat":seat}),
         )
     }
@@ -137,6 +138,12 @@ impl Param<'_> {
             .map(|x| x / 2.))
     }
 
+    /// A part's own size factor. It moves the links apart; their solids keep
+    /// the size they are given.
+    fn scale(self) -> f64 {
+        self.0["scale"].as_f64().filter(|s| *s > 0.).unwrap_or(1.)
+    }
+
     fn copies(self, array: &Value) -> Result<Vec<Vec3>, String> {
         if array["posable"] == true {
             return Err("Unsupported moving array".into());
@@ -145,8 +152,8 @@ impl Param<'_> {
     }
 
     fn deltas(self, array: &Value) -> Result<Vec<Vec3>, String> {
-        if array.get("grid").is_some() {
-            return Err("Unsupported rig array".into());
+        if let Some(grid) = array.get("grid") {
+            return self.lattice(grid);
         }
         let omit = |key: &str| array[key].as_str().is_some_and(|p| self.0[p] == true);
         let range = |count| {
@@ -155,8 +162,10 @@ impl Param<'_> {
             first..end
         };
         if let Some(dist) = array.get("distribute") {
-            if dist["worldPhase"] == true {
-                return Err("World-aligned copies need conveyor seams".into());
+            if let Some(places) = array.get("places") {
+                let places: Vec<Vec3> = serde_json::from_value(places.clone())
+                    .map_err(|_| "Invalid world-aligned copies")?;
+                return Ok(places[range(places.len())].to_vec());
             }
             let axis = dist["axis"]
                 .as_u64()
@@ -226,6 +235,112 @@ impl Param<'_> {
     }
 }
 
+impl Param<'_> {
+    /// One axis of a grid: as many copies as the pitch fits, or as few as keep
+    /// every gap within `maxSpacing`. Returns the outermost place and the count.
+    fn lattice_axis(self, axis: &Value) -> (f64, usize) {
+        let read = |key: &str, fixed: &str, other: f64| {
+            axis[key]
+                .as_str()
+                .and_then(|k| self.0[k].as_f64())
+                .or_else(|| axis[fixed].as_f64())
+                .unwrap_or(other)
+        };
+        let margin = read("marginParam", "margin", 0.).max(0.);
+        let usable = (read("sizeParam", "size", 0.) - margin * 2.).max(0.);
+        let count = match axis["maxSpacing"].as_f64().filter(|gap| *gap > 0.) {
+            Some(gap) => (usable / gap).ceil().max(1.) + 1.,
+            // A whole number of pitches can divide to just under it.
+            None => (usable / read("pitchParam", "pitch", 0.1).max(1e-4) + 1e-6).floor() + 1.,
+        };
+        (-usable / 2., count.clamp(1., 64.) as usize)
+    }
+
+    fn lattice(self, grid: &Value) -> Result<Vec<Vec3>, String> {
+        let (x0, xs) = self.lattice_axis(&grid["x"]);
+        let (z0, zs) = self.lattice_axis(&grid["z"]);
+        let (mut nx, mut nz) = (xs, zs);
+        while nx * nz > 256 {
+            if nx >= nz {
+                nx -= 1;
+            } else {
+                nz -= 1;
+            }
+        }
+        let place = |start: f64, whole: usize, count: usize, i: usize| {
+            if count == 1 {
+                0.
+            } else if count == whole {
+                start + i as f64 * (-start * 2. / (count - 1) as f64)
+            } else {
+                let last = start + (whole - 1) as f64 * (-start * 2. / (whole - 1) as f64);
+                start + (last - start) * i as f64 / (count - 1) as f64
+            }
+        };
+        Ok((0..nx)
+            .flat_map(|i| (0..nz).map(move |j| (i, j)))
+            .map(|(i, j)| [place(x0, xs, nx, i), 0., place(z0, zs, nz, j)])
+            .collect())
+    }
+}
+
+/// Copies on the world's pitch grid depend on where the part stands, so their
+/// places are worked out before the rig is assembled at the origin.
+fn settle<'a>(geometry: &'a Value, params: Param, part: &Value) -> Cow<'a, Value> {
+    let phased = |link: &Value| {
+        link["array"]["distribute"]["worldPhase"] == true && link.get("beam").is_none()
+    };
+    let links = geometry["links"].as_array();
+    if !links.is_some_and(|links| links.iter().any(phased)) {
+        return Cow::Borrowed(geometry);
+    }
+    let yaw = part["rotationY"].as_f64().unwrap_or(0.);
+    let at = |i: usize| part["position"][i].as_f64().unwrap_or(0.);
+    let origin = 0. - (at(0) * libm::cos(yaw) + at(2) * -libm::sin(yaw));
+    let mut geometry = geometry.clone();
+    for link in geometry["links"].as_array_mut().into_iter().flatten() {
+        if !phased(link) {
+            continue;
+        }
+        let dist = &link["array"]["distribute"];
+        let span = dist["spanParam"]
+            .as_str()
+            .and_then(|k| params.0[k].as_f64())
+            .unwrap_or(0.)
+            + dist["spanAdd"].as_f64().unwrap_or(0.);
+        let Some(pitch) = dist["maxSpacing"].as_f64().filter(|p| *p > 0. && span > 0.) else {
+            continue;
+        };
+        let mut phase = origin % pitch;
+        if phase < 0. {
+            phase += pitch;
+        }
+        if pitch - phase < 1e-6 {
+            phase = 0.;
+        }
+        let mut x = phase + ((-span / 2. - phase) / pitch).ceil() * pitch;
+        let mut places = Vec::new();
+        while x < span / 2. && places.len() < 8192 {
+            places.push([x, 0., 0.]);
+            x += pitch;
+        }
+        if places.is_empty() {
+            places.push([0.; 3]);
+        }
+        link["array"]["places"] = json!(places);
+    }
+    Cow::Owned(geometry)
+}
+
+/// True when moving the part moves its copies along it.
+pub(crate) fn world_aligned(geometry: &Value) -> bool {
+    geometry["links"].as_array().is_some_and(|links| {
+        links
+            .iter()
+            .any(|link| link["array"]["distribute"]["worldPhase"] == true)
+    })
+}
+
 /// The rows whose items a script can place one by one.
 fn bind_rows(row: &mut Value, links: &[Value], params: Param, incline: f64) -> Result<(), String> {
     let mut rows = Vec::new();
@@ -263,7 +378,7 @@ pub(crate) fn station_links(
     params: &Value,
 ) -> Result<(Vec<u32>, Vec<oip_motion::rig::Pose>), String> {
     let links = geometry["links"].as_array().ok_or("Missing links")?;
-    let binding = links::bind(geometry, links, Param(params))?;
+    let binding = links::bind(geometry, links, Param(params), 1.)?;
     Ok((binding.plan, binding.poses))
 }
 
@@ -281,22 +396,29 @@ pub(crate) fn obstacles(
     part: &Value,
     out: &mut Vec<Value>,
 ) -> Result<(), String> {
-    let links = geometry["links"].as_array().ok_or("Expected rig links")?;
     let params = Param(params);
-    let fk = links::bind(geometry, links, params)?;
+    let geometry = &*settle(geometry, params, part);
+    let links = geometry["links"].as_array().ok_or("Expected rig links")?;
+    let fk = links::bind(geometry, links, params, params.scale())?;
     bodies::obstacles(links, params, &fk, part, out)
 }
 
-pub(super) fn assemble(geometry: &Value, params: &Value, row: &mut Value) -> Result<(), String> {
+pub(super) fn assemble(
+    geometry: &Value,
+    params: &Value,
+    part: &Value,
+    row: &mut Value,
+) -> Result<(), String> {
     let role = row["parts"][0]["kind"].as_str().unwrap_or("");
-    if geometry["kind"] != "rig"
-        || (role != "robot" && params["scale"].as_f64().is_some_and(|s| s != 1.))
-    {
-        return Err("Expected an unscaled rig".into());
+    if geometry["kind"] != "rig" {
+        return Err("Expected a rig".into());
     }
     let params = Param(params);
+    let geometry = &*settle(geometry, params, part);
+    // A robot scales its own reach and tool after its arm is bound.
+    let scale = if role == "robot" { 1. } else { params.scale() };
     let links = geometry["links"].as_array().ok_or("Expected rig links")?;
-    let mut fk = links::bind(geometry, links, params)?;
+    let mut fk = links::bind(geometry, links, params, scale)?;
     // A passive rig with no joints whose links add nothing is never posed
     // while it runs, so its links stay out of the world. A part with dozens
     // of piece options then costs what a part with one piece does.
@@ -307,8 +429,8 @@ pub(super) fn assemble(geometry: &Value, params: &Value, row: &mut Value) -> Res
     {
         row["parts"][0]["rig"] = json!({
             "kind":role,"params":params.0,"pos":[0,0,0],"fwd":[1,0,0],"rotation":[0,0,0,1],
-            "scale":1,"inclineRad":fk.incline,"links":[],"joints":[],"plan":[],"copies":[],
-            "rays":[],"count":0,"packet":Bodies::default().packet(0, Vec::new())
+            "scale":1.,"inclineRad":fk.incline,"links":[],"joints":[],"plan":[],"copies":[],
+            "rays":[],"count":0,"packet":Bodies::default().packet(0, Vec::new(), 1.)
         });
         return Ok(());
     }
@@ -321,7 +443,7 @@ pub(super) fn assemble(geometry: &Value, params: &Value, row: &mut Value) -> Res
     }
     row["parts"][0]["rig"] = json!({
         "kind":role,"params":params.0,"pos":[0,0,0],"fwd":[1,0,0],"rotation":[0,0,0,1],
-        "scale":1,"inclineRad":fk.incline,"links":fk.names,"joints":fk.joints,"plan":fk.plan,"copies":[]
+        "scale":scale,"inclineRad":fk.incline,"links":fk.names,"joints":fk.joints,"plan":fk.plan,"copies":[]
     });
     magazines::bind(row, links, params)?;
     bind_rows(row, links, params, fk.incline)?;
@@ -331,7 +453,7 @@ pub(super) fn assemble(geometry: &Value, params: &Value, row: &mut Value) -> Res
             row["cargo"]["grips"]
                 .as_array_mut()
                 .ok_or("Missing grip table")?
-                .push(params.grip(link, grip)?);
+                .push(params.grip(link, grip, scale)?);
         }
     }
     let part = &mut row["parts"][0];
@@ -346,9 +468,6 @@ pub(super) fn assemble(geometry: &Value, params: &Value, row: &mut Value) -> Res
             through.push(name);
         }
         if let Some(beam) = l.get("beam") {
-            if fk.incline != 0. {
-                return Err("Unsupported beam mounting".into());
-            }
             let axis = beam
                 .get("axis")
                 .map(vector)
@@ -379,7 +498,7 @@ pub(super) fn assemble(geometry: &Value, params: &Value, row: &mut Value) -> Res
                     ray["link"] = name.into();
                     ray["offset"] = json!(offset);
                     // Add each ray's offset after placing the common origin.
-                    ray["copyDelta"] = json!(rotate(pose.q, offset));
+                    ray["copyDelta"] = json!(rotate(pose.q, offset.map(|x| x * scale)));
                 }
                 names.push(ray["name"].clone());
                 part["beams"]
@@ -427,7 +546,7 @@ pub(super) fn assemble(geometry: &Value, params: &Value, row: &mut Value) -> Res
         let at = copy["at"].as_u64().ok_or("Missing copy target")?;
         copy["at"] = (base + at as usize).into();
     }
-    rig["packet"] = Value::Array(bodies.packet(links.len(), rays));
+    rig["packet"] = Value::Array(bodies.packet(links.len(), rays, scale));
     Ok(())
 }
 

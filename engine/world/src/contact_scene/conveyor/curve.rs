@@ -46,12 +46,12 @@ impl Curve {
     }
 
     pub(super) fn contact(self, bed: &Bed, row: &mut Value, part: &Value) -> Option<()> {
-        if row["parts"][0]["drive"]["surface"] != "arc" {
+        if !bed.declared && row["parts"][0]["drive"]["surface"] != "arc" {
             return None;
         }
         // The deck covers the housing at both ends. Roller guard stubs
         // and snap faces are shorter than the collision surface.
-        let speed = part["params"]["speed"].as_f64().unwrap_or_default();
+        let speed = declared::declared_speed(row, part);
         let x = part["position"][0].as_f64()?;
         let z = part["position"][2].as_f64()?;
         // The editor rotates the unit tangent before scaling by speed.

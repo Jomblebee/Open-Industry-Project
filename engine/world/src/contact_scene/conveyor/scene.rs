@@ -18,6 +18,8 @@ struct Station<'a> {
     lo: f64,
     hi: f64,
     bed: Bed,
+    part: &'a Value,
+    recipe: &'a Value,
 }
 
 fn rounded(v: f64) -> f64 {
@@ -25,17 +27,16 @@ fn rounded(v: f64) -> f64 {
 }
 
 impl<'a> Station<'a> {
-    fn new(part: &'a Value, recipe: &Value) -> Option<Self> {
+    fn new(part: &'a Value, recipe: &'a Value, mut bed: Bed) -> Option<Self> {
         let id = part["id"].as_str()?;
         let origin: [f64; 3] = serde_json::from_value(part["position"].clone()).ok()?;
         let [x, y, z] = origin;
         let yaw = part["rotationY"].as_f64()?;
         let (c, s) = (libm::cos(yaw), libm::sin(yaw));
-        let mut bed = Bed::new(recipe, part)?;
         let (lo, hi, back, front, path) = if let Some(branch) = bed.branch {
             let half = match branch {
                 Branch::Curve(curve) => curve.extent(bed.width),
-                Branch::Spur(_) => bed.length / 2.,
+                Branch::Spur(_) | Branch::Sweep => bed.length / 2.,
             };
             (-half, half, -half, half, None)
         } else if bed.segments.is_empty() {
@@ -95,6 +96,8 @@ impl<'a> Station<'a> {
             lo,
             hi,
             bed,
+            part,
+            recipe,
         })
     }
 
@@ -168,8 +171,7 @@ fn guard_contacts(part: &Value, recipe: &Value, ends: &mut Vec<[f64; 6]>) -> Opt
                 width,
             ]);
         }
-    } else {
-        let mounts = recipe["snap"]["mounts"].as_array()?;
+    } else if let Some(mounts) = recipe["snap"]["mounts"].as_array() {
         let bounds = &recipe["geometry"]["bounds"];
         if bounds["params"]
             .as_array()
@@ -205,12 +207,21 @@ pub(crate) fn resolve<'a>(
     let mut stations = Vec::new();
     let mut openers = Vec::new();
     for (part, recipe) in parts {
-        if matches!(
+        if conveys(recipe) {
+            let bed = Bed::new(recipe, part)?;
+            // A deck without a usable bed has no ends for a neighbour to meet.
+            if !bed.loose {
+                stations.push(Station::new(part, recipe, bed)?);
+            }
+        } else if matches!(
             kind(recipe),
             Some(BELT | ROLLER | CURVE | CURVED_ROLLER | SPUR | SPUR_ROLLER)
-        ) || authored::straight(recipe)
+        ) || authored::bedded(recipe)
         {
-            stations.push(Station::new(part, recipe)?);
+            let bed = Bed::new(recipe, part)?;
+            if !bed.loose {
+                stations.push(Station::new(part, recipe, bed)?);
+            }
         } else if recipe["snap"]["mounts"].is_array()
             || (recipe["declaration"].is_object()
                 && recipe["conveyor"].is_object()
@@ -238,7 +249,7 @@ pub(crate) fn resolve<'a>(
         // A spur accepts a mounted arm but no side merge. An arc's
         // chord guards never open, even beside another conveyor.
         match stations[i].bed.branch {
-            Some(Branch::Curve(_)) => return,
+            Some(Branch::Curve(_) | Branch::Sweep) => return,
             Some(Branch::Spur(_)) if !mounted[j] => return,
             _ => (),
         }
@@ -259,7 +270,7 @@ pub(crate) fn resolve<'a>(
         if i != j && stations[i].bed.branch.is_none() {
             let mover = &stations[j];
             let shape =
-                (!matches!(mover.bed.branch, Some(Branch::Curve(_)))).then_some(&mover.mover);
+                (!matches!(mover.bed.branch, Some(Branch::Curve(_) | Branch::Sweep))).then_some(&mover.mover);
             stations[i]
                 .host()
                 .cuts(shape, &mover.ends, |cut| changes.push((i, j, cut)));
@@ -296,6 +307,9 @@ pub(crate) fn resolve<'a>(
                     trims.push([b, 1e3]);
                 }
             }
+        }
+        if bed.declared && !declared::hosted_guards(station.recipe) {
+            bed.draw_solids(station.recipe, station.part)?;
         }
         if !bed.authored {
             bed.placed = bed.walls(station.origin, station.mover.yaw);

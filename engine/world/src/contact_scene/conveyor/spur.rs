@@ -26,18 +26,24 @@ impl Spur {
         let x = length / 2.;
         let z = width / 2.;
         let faces = [-x - tb * z, x - tf * z, -x + tb * z, x + tf * z];
-        let mut extents = [None; 2];
+        let mut spur = Self {
+            faces,
+            angles,
+            extents: [None; 2],
+        };
+        spur.extend(rows)?;
+        Some(spur)
+    }
+
+    /// Where a snap ends each side guard.
+    pub(super) fn extend(&mut self, rows: &Value) -> Option<()> {
         for row in rows.as_array()? {
             let s = row[0].as_f64()?;
             if s.abs() == 1. {
-                extents[usize::from(s > 0.)] = Some([row[1].as_f64()?, row[2].as_f64()?]);
+                self.extents[usize::from(s > 0.)] = Some([row[1].as_f64()?, row[2].as_f64()?]);
             }
         }
-        Some(Self {
-            faces,
-            angles,
-            extents,
-        })
+        Some(())
     }
 
     pub(super) fn ends(self, length: f64) -> [[f64; 5]; 2] {
@@ -96,7 +102,7 @@ impl Spur {
     }
 
     pub(super) fn contact(self, bed: &Bed, row: &mut Value) -> Option<()> {
-        if row["parts"][0]["drive"]["surface"] != "linear" {
+        if !bed.declared && row["parts"][0]["drive"]["surface"] != "linear" {
             return None;
         }
         let body = &mut row["layout"]["bodies"][1];
@@ -112,6 +118,9 @@ impl Spur {
                 25 + 6 * i,
                 &[x, 0., z, x, -CONVEYOR_BODY_THICKNESS, z],
             )?;
+        }
+        if bed.declared && !bed.stock_guards {
+            return bed.own_solids(row);
         }
         bed.drawn_guards(row)
     }

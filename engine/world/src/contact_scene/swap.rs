@@ -2,9 +2,11 @@
 //! the edit, compare them part by part, and exchange only the parts that differ.
 //! Everything else keeps its bodies, contacts, cargo and controller state.
 //! A recorded edit must replay to the same world, so rows are visited in scene order.
-use super::edit::{SceneEdits, bounds, discard_rows, passive, same_binding, wake};
+use super::edit::{Definitions, SceneEdits, bounds, discard_rows, passive, same_binding, wake};
+use super::stock::is_unit;
 use super::{HashMap, HashSet, Value, transfer_layout};
 use crate::cargo::Placement;
+use crate::cargo::loads::Load;
 use crate::layout::{Body, Contact};
 use crate::{Cargo, Part, PartLayout, World, bridge};
 use serde::Deserialize;
@@ -231,8 +233,7 @@ impl Compiled {
 pub(crate) struct Swap {
     rows: Vec<Value>,
     parents: HashMap<String, String>,
-    signatures: HashMap<String, Value>,
-    recipes: HashMap<String, Value>,
+    definitions: Definitions,
     before: Arc<Compiled>,
     after: Arc<Compiled>,
     /// Parts whose bodies leave the solver. One that is still in the scene comes back.
@@ -241,12 +242,26 @@ pub(crate) struct Swap {
     rebound: HashSet<String>,
     /// Parts edited without a change to their own settings, such as a move.
     steady: HashSet<String>,
+    /// Parts whose definition changed. They keep no state.
+    restarted: HashSet<String>,
     seams: Vec<[End; 2]>,
     discard: Vec<usize>,
     additions: Vec<Placement>,
+    loads: Vec<Load>,
     cargo: Cargo,
     /// `cargo` was bound to this empty world.
     _side: Contact,
+}
+
+fn packages(templates: &[&Value], signatures: &HashMap<String, Value>) -> Vec<Value> {
+    templates[1..]
+        .iter()
+        .filter(|row| {
+            row["signature"].is_string()
+                && row["id"].as_str().and_then(|id| signatures.get(id)) == Some(&row["signature"])
+        })
+        .map(|row| json!({"id":row["id"],"signature":row["signature"]}))
+        .collect()
 }
 
 fn index(rows: &[Value]) -> HashMap<&str, (usize, &Value)> {
@@ -288,24 +303,8 @@ impl SceneEdits {
         rows: &[Value],
         hz: u32,
     ) -> Option<(Compiled, Value)> {
-        let base = self.catalog.get(self.ground.as_ref()?)?;
-        let mut templates = vec![base];
-        templates.extend(recipes.values());
-        templates.extend(
-            self.catalog
-                .iter()
-                .filter(|(id, _)| !recipes.contains_key(*id))
-                .map(|(_, row)| row),
-        );
-        let packages: Vec<_> = templates[1..]
-            .iter()
-            .filter(|row| {
-                row["signature"].is_string()
-                    && row["id"].as_str().and_then(|id| signatures.get(id))
-                        == Some(&row["signature"])
-            })
-            .map(|row| json!({"id":row["id"],"signature":row["signature"]}))
-            .collect();
+        let templates = self.templates(recipes)?;
+        let packages = packages(&templates, signatures);
         // Products belong to the run. The live ones stay where they are.
         let mut stock = HashSet::new();
         for row in rows.iter().filter(|row| row["type"] == "part") {
@@ -320,9 +319,78 @@ impl SceneEdits {
         }
         let mut scene = json!({"packages":packages});
         scene["parts"] = rows.to_vec().into();
-        let (mut plan, _) = transfer_layout(&templates, &scene, hz, &stock)?;
+        let (mut plan, placed) = transfer_layout(&templates, &scene, hz, &stock)?;
         let compiled = Compiled::new(&mut plan)?;
+        plan["cargo"]["placed"] = placed.values().map(|spec| spec["shape"].clone()).collect();
         Some((compiled, plan["cargo"].take()))
+    }
+
+    /// Compile a load with the products filed under it. Those stay as they are.
+    fn stack(
+        &self,
+        next: &Definitions,
+        rows: &[Value],
+        load: &Value,
+        hz: u32,
+        additions: &mut Vec<Placement>,
+        loads: &mut Vec<Load>,
+    ) -> Option<()> {
+        let id = load["id"].as_str()?;
+        let above = index(rows);
+        let under = |row: &Value| {
+            let mut at = row;
+            for _ in 0..rows.len() {
+                let Some(parent) = at["parent"].as_str() else {
+                    return false;
+                };
+                if parent == id {
+                    return true;
+                }
+                let Some((_, row)) = above.get(parent) else {
+                    return false;
+                };
+                at = row;
+            }
+            false
+        };
+        let members: Vec<Value> = rows
+            .iter()
+            .filter(|row| row["id"] == id || under(row))
+            .map(|row| {
+                let own = row["id"] == id
+                    || (row["type"] == "part"
+                        && self.lookup(&next.recipes, row).is_some_and(passive));
+                if own {
+                    row.clone()
+                } else {
+                    json!({"type":"group","id":row["id"],"parent":row["parent"]})
+                }
+            })
+            .collect();
+        let templates = self.templates(&next.recipes)?;
+        let scene = json!({"parts":members,"packages":packages(&templates, &next.signatures)});
+        let (plan, _) = transfer_layout(&templates, &scene, hz, &HashSet::new())?;
+        let cargo = &plan["cargo"];
+        loads.push(Load::prepare(cargo, additions.len())?);
+        for (i, item) in cargo["stock"].as_array()?.iter().enumerate() {
+            if item["spec"]["partId"] == id {
+                additions.push(Placement::piece(&plan["layout"], cargo, i)?);
+            }
+        }
+        Some(())
+    }
+
+    /// The template that holds the ground slab comes first.
+    fn templates<'a>(&'a self, recipes: &'a HashMap<String, Value>) -> Option<Vec<&'a Value>> {
+        let mut templates = vec![self.catalog.get(self.ground.as_ref()?)?];
+        templates.extend(recipes.values());
+        templates.extend(
+            self.catalog
+                .iter()
+                .filter(|(id, _)| !recipes.contains_key(*id))
+                .map(|(_, row)| row),
+        );
+        Some(templates)
     }
 
     /// None when this edit needs the other host. Nothing has changed then.
@@ -330,9 +398,14 @@ impl SceneEdits {
         &self,
         world: &World,
         edit: &Value,
-        signatures: HashMap<String, Value>,
-        recipes: HashMap<String, Value>,
+        now: &Definitions,
+        next: Definitions,
     ) -> Option<Swap> {
+        let Definitions {
+            signatures,
+            recipes,
+            ..
+        } = &next;
         let rows = if let Some(changes) = edit["changes"].as_array() {
             let mut rows = (**self.rows()).clone();
             for change in changes {
@@ -343,6 +416,8 @@ impl SceneEdits {
                 row.clone_from(&change[1]);
             }
             rows
+        } else if edit["type"] == "reloadPackage" {
+            (**self.rows()).clone()
         } else {
             edit["scene"]["parts"].as_array()?.clone()
         };
@@ -350,7 +425,7 @@ impl SceneEdits {
         let old = index(self.rows());
         let new = index(&rows);
         let stocked = |row: &Value| {
-            self.lookup(&recipes, row).is_some_and(|recipe| {
+            self.lookup(recipes, row).is_some_and(|recipe| {
                 recipe["cargo"]["stock"]
                     .as_array()
                     .is_some_and(|items| !items.is_empty())
@@ -361,39 +436,62 @@ impl SceneEdits {
             if !stocked(row) || new.contains_key(id) {
                 continue;
             }
-            // Pieces of a unit load can be stacked, wrapped or already shipped.
-            if !self.lookup(&recipes, row).is_some_and(passive) {
-                return None;
-            }
             if world.has_live_product(id) {
                 gone.insert(id);
             }
         }
+        // A new definition starts its machine again.
+        let fresh = |row: &Value| {
+            row["packageId"].as_str().is_some_and(|key| {
+                next.changed.contains(key) && next.signatures.get(key) != now.signatures.get(key)
+            })
+        };
         let mut additions = Vec::new();
+        let mut loads = Vec::new();
         for row in &rows {
             let id = row["id"].as_str()?;
-            if !stocked(row) || world.has_live_product(id) {
+            if !stocked(row) {
                 continue;
             }
-            match old.get(id) {
-                Some((_, before)) if same_binding(before, row) => {}
-                Some(_) => return None,
-                None => additions.push(self.product(&recipes, row, &signatures)?),
+            let live = world.has_live_product(id);
+            let unit = self.lookup(recipes, row).is_some_and(is_unit);
+            let changed = old.get(id).is_none_or(|(_, before)| {
+                !same_binding(before, row) || (unit && live && fresh(row))
+            });
+            // Physics owns a placed product. A load is stacked again from its settings.
+            if !changed || (live && !unit) || world.cargo.is_spent(id) {
+                continue;
+            }
+            if live {
+                gone.insert(id);
+            }
+            if unit {
+                self.stack(&next, &rows, row, world.hz, &mut additions, &mut loads)?;
+            } else {
+                additions.push(self.product(recipes, row, signatures)?);
             }
         }
-        let discard = discard_rows(world, &gone)?;
-        if (!discard.is_empty() || !additions.is_empty()) && world.cargo.pending_units() {
-            return None;
-        }
+        let discard = if world.is_guided() {
+            discard_rows(world, &gone)?
+        } else {
+            let owned = |item: &crate::cargo::Product| {
+                item.spec
+                    .part_id
+                    .as_deref()
+                    .is_some_and(|id| gone.contains(id))
+            };
+            let boxes = &world.cargo.boxes;
+            (0..boxes.len()).filter(|&row| owned(&boxes[row])).collect()
+        };
 
         let before = match &self.compiled {
-            Some(compiled) => compiled.clone(),
-            None => Arc::new(
-                self.compiled(&recipes, &signatures, self.rows(), world.hz)?
+            Some(compiled) if now.changed.is_empty() => compiled.clone(),
+            _ => Arc::new(
+                self.compiled(&now.recipes, &now.signatures, self.rows(), world.hz)?
                     .0,
             ),
         };
-        let (after, mut bindings) = self.compiled(&recipes, &signatures, &rows, world.hz)?;
+        let (after, mut bindings) = self.compiled(recipes, signatures, &rows, world.hz)?;
         let mut rebuilt = HashSet::new();
         let mut rebound = HashSet::new();
         for (id, unit) in &before.units {
@@ -446,25 +544,36 @@ impl SceneEdits {
                 }
             }
         }
+        // Placed products publish their own shapes. Keep the ones a machine makes too.
+        let placed = bindings["placed"].take();
+        if placed.as_array().is_some_and(|keys| !keys.is_empty()) {
+            let made = rebuilt.union(&rebound).filter_map(|id| after.units.get(id));
+            let made = made.filter_map(|unit| unit.cfg.as_ref());
+            let made: Vec<_> = made.map(|cfg| &cfg["rig"]["magazines"]).collect();
+            let used = format!("{}{}", json!(made), {
+                let refs = settings["shapeRefs"].take();
+                let text = settings.to_string();
+                settings["shapeRefs"] = refs;
+                text
+            });
+            if let Some(refs) = settings["shapeRefs"].as_object_mut() {
+                for key in placed.as_array().into_iter().flatten() {
+                    if !used.contains(&key.to_string()) {
+                        refs.remove(key.as_str().unwrap_or_default());
+                    }
+                }
+            }
+        }
         let side = Contact(bridge::create_world(false, 0));
         let cargo = Cargo::new(side.0, &settings).ok()?;
-        let magazines = |part: &Part| part.rig.as_ref().is_some_and(|rig| rig.has_magazines());
         let mut steady = HashSet::new();
         for id in rebuilt.iter().chain(&rebound) {
             let previous = old.get(id.as_str()).map(|row| row.1);
-            let next = new.get(id.as_str()).map(|row| row.1);
-            // The recipe of a reloaded script is older than the code that runs.
-            if [previous, next]
-                .into_iter()
-                .flatten()
-                .filter_map(|row| row["packageId"].as_str())
-                .any(|key| world.is_script_reloaded(key))
-            {
-                return None;
-            }
-            if let (Some(a), Some(b)) = (previous, next)
+            let following = new.get(id.as_str()).map(|row| row.1);
+            if let (Some(a), Some(b)) = (previous, following)
                 && a["packageId"] == b["packageId"]
                 && a["params"] == b["params"]
+                && !fresh(b)
             {
                 steady.insert(id.clone());
             }
@@ -473,30 +582,25 @@ impl SceneEdits {
             };
             let ids: Vec<u32> = (1..=unit.bodies.len() as u32).collect();
             let layout = PartLayout::try_from(unit.placed(&ids, 0)?).ok()?;
-            if magazines(&Part::bind(&layout, unit.facets.len(), Some(&cargo)).ok()?) {
-                return None;
-            }
+            Part::bind(&layout, unit.facets.len(), Some(&cargo)).ok()?;
             for body in &unit.bodies {
                 Body::deserialize(&body.0).ok()?.validate().ok()?;
             }
         }
-        if world
-            .parts
-            .iter()
-            .any(|p| magazines(p) && (rebuilt.contains(&p.id) || rebound.contains(&p.id)))
-        {
-            return None;
-        }
-
         let solids: usize = after.units.values().map(|unit| unit.bodies.len()).sum();
         let stock = world.products() - discard.len() + additions.len();
         let pilot = usize::from(world.cargo.pilot_position().is_some());
         if solids + stock + pilot + 1 > bridge::body_limit() || !self.room(world, &additions) {
             return None;
         }
+        let restarted = rows
+            .iter()
+            .filter(|row| fresh(row))
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
+            .collect();
         Some(Swap {
             parents,
-            signatures,
+            restarted,
             before,
             after: Arc::new(after),
             rebuilt,
@@ -505,10 +609,11 @@ impl SceneEdits {
             seams,
             discard,
             additions,
+            loads,
             cargo,
             _side: side,
             rows,
-            recipes,
+            definitions: next,
         })
     }
 
@@ -517,8 +622,14 @@ impl SceneEdits {
         let Swap {
             rows,
             parents,
-            signatures,
-            recipes,
+            restarted,
+            definitions:
+                Definitions {
+                    signatures,
+                    recipes,
+                    library,
+                    ..
+                },
             before,
             after,
             rebuilt,
@@ -527,10 +638,15 @@ impl SceneEdits {
             seams,
             discard,
             additions,
+            loads,
             cargo,
             _side,
         } = swap;
         world.settle_scans()?;
+        // Loads that wait for the first step name their pieces by row.
+        if world.cargo.pending_units() {
+            world.cargo.seed()?;
+        }
         let mut areas = Vec::new();
         self.discard(world, handle, &discard, &mut areas)?;
         let changed: HashSet<String> = rebuilt.union(&rebound).cloned().collect();
@@ -622,6 +738,7 @@ impl SceneEdits {
                 && let Some((_, previous)) = old.get(id)
                 && let Some(settings) = before.units.get(id).and_then(|unit| unit.cfg.clone())
                 && previous["packageId"] == row["packageId"]
+                && !restarted.contains(id)
             {
                 let feedback = self
                     .lookup(&recipes, row)
@@ -677,7 +794,9 @@ impl SceneEdits {
             self.replace_floor(world, handle, &body)?;
         }
         wake(world, handle, std::mem::take(&mut areas));
+        let added = additions.len();
         self.stock(world, handle, additions)?;
+        world.cargo.file(loads, added);
         world.components = crate::Components::bind(&world.parts);
         world.bind_bus();
         world.rewatch_zones();
@@ -685,6 +804,10 @@ impl SceneEdits {
         if !recipes.is_empty() {
             Arc::make_mut(&mut self.catalog).extend(recipes);
         }
+        if !library.is_empty() {
+            Arc::make_mut(&mut self.library).extend(library);
+        }
+        world.reloaded_scripts.clear();
         self.scene = Arc::new(rows);
         *world.event_names() = crate::scene::part_names(&self.scene, self.catalog.values());
         self.signatures = Arc::new(signatures);

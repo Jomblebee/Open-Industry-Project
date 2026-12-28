@@ -48,6 +48,13 @@ pub(crate) fn configure(row: &mut Value, part: &Value, filed: bool) -> Option<()
     if row.get("productGeometry").is_some() {
         return stock::products::configure(row, part);
     }
+    // A saved project can hold a setting that its part no longer has. It means nothing.
+    let retired = |key: &String| row["defaults"].is_object() && row["defaults"].get(key).is_none();
+    if part["params"].as_object().is_some_and(|p| p.keys().any(retired)) {
+        let mut part = part.clone();
+        part["params"].as_object_mut()?.retain(|key, _| !retired(key));
+        return configure(row, &part, filed);
+    }
     if row["geometry"].is_object() || row.get("draw").is_some() {
         return crate::project::oip::assemble(row, part).ok();
     }
@@ -64,6 +71,11 @@ pub(crate) fn configure(row: &mut Value, part: &Value, filed: bool) -> Option<()
         return stock::configure_unit(row, part, filed);
     }
     let mut bind = false;
+    let rebuilt = motion::changes_rig(row, part);
+    if rebuilt {
+        motion::resolve(row, part)?;
+        crate::project::oip::rebuild(row, part).ok()?;
+    }
     for (key, value) in part["params"].as_object()? {
         if row["defaults"].get(key) == Some(value) {
             continue;
@@ -96,10 +108,8 @@ pub(crate) fn configure(row: &mut Value, part: &Value, filed: bool) -> Option<()
             continue;
         }
         match key.as_str() {
+            _ if rebuilt => (),
             "product" if row["feedProduct"].is_object() => (),
-            "mode"
-                if row["parts"][0]["kind"] == "gantry"
-                    && matches!(value.as_str(), Some("follow" | "waypoints")) => {}
             "speed" if row["parts"][0]["drive"]["fpm"] == false => {
                 row["parts"][0]["drive"]["authored"] = value.as_f64()?.into()
             }
@@ -182,7 +192,7 @@ impl Assembly {
         let id = part["id"].as_str()?;
         let mut pose = Placement::new(part)?;
         let world_guards = conveyor::world_guards(&recipe);
-        if world_guards {
+        if conveyor::level(&recipe) {
             pose = pose.level();
         }
         let world_facets = conveyor::world_facets(&recipe);
@@ -201,6 +211,7 @@ impl Assembly {
             }
             self.bodies.insert(id.to_owned(), Vec::new());
             self.belts.push(Vec::new());
+            self.filed.remove(id);
             return Some(());
         }
         pose.ends(self.belts.len(), &mut self.ends, &recipe["ends"])?;

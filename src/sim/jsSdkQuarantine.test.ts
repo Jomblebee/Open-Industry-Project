@@ -1,12 +1,9 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { rigJointsJson, type PackageManifest } from '../core/parts/partPackage'
-import { posableArraysJson } from '../core/rig/rigPose'
+import type { PackageManifest } from '../core/parts/partPackage'
 import { SCENE_VERSION, type SceneJSON } from '../core/types'
 import { buildPackage } from './buildPackage'
-import { createOipIdleInstance } from './oipIdleRuntime'
-import { legacyJsCompat } from './legacyJsCompatImpl'
 import { webCompatibilityReason } from './physicsSignature'
 import { shippedBehavior } from './shippedParts.node'
 import { validateOipPart } from './validateOipPart'
@@ -92,7 +89,8 @@ describe('JS SDK quarantine boundary', () => {
       'sim/validateOipPart.ts',
       'sim/validatePartCore.ts',
       'sim/idlePose.ts',
-      'sim/oipIdleRuntime.ts',
+      'sim/restPoses.ts',
+      'sim/rest.worker.ts',
       'sim/frameDecode.ts',
       'sim/cargoDecode.ts',
       'sim/legacyJsCompat.ts',
@@ -105,36 +103,6 @@ describe('JS SDK quarantine boundary', () => {
       if (chain) leaks.push(`${target} via ${chain.join(' -> ')}`)
     }
     expect(leaks).toEqual([])
-  })
-
-  it('matches embeddedBehavior idle poses across all shipped catalog parts', () => {
-    const parts = shippedCatalogParts()
-    expect(parts.length).toBeGreaterThanOrEqual(39)
-    for (const { name, pkg } of parts) {
-      const jointsJson = rigJointsJson(pkg.geometry)
-      const arraysJson = posableArraysJson(pkg.geometry)
-      const paramsList = name === 'vision-camera' ? ['{}', JSON.stringify({ tiltDeg: 30 })]
-        : name === 'turntable-conveyor' ? ['{}', JSON.stringify({ deckAngleDeg: 45 })]
-          : ['{}']
-      for (const paramsJson of paramsList) {
-        const oip = createOipIdleInstance(pkg.behavior, paramsJson, jointsJson, arraysJson)
-        const legacy = legacyJsCompat.createIdleInstance(pkg.behavior, paramsJson, jointsJson, arraysJson)
-        expect(!!oip, `${name}: oip instance`).toBe(!!legacy)
-        if (!oip || !legacy) continue
-        try {
-          expect(oip.componentProgram, `${name}: componentProgram`).toBe(legacy.componentProgram)
-          for (let i = 0; i < 12; i++) {
-            const input = pkg.interactive && i === 2 ? { used: true } : {}
-            const a = oip.step(input, 1 / 60)
-            const b = legacy.step(input, 1 / 60)
-            expect(a, `${name} (${paramsJson}) tick ${i}`).toEqual(b)
-          }
-        } finally {
-          oip.dispose()
-          legacy.dispose()
-        }
-      }
-    }
   })
 
   it('validates all shipped catalog parts and OIP Script examples through validateOipPart', () => {

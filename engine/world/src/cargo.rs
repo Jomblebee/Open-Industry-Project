@@ -167,17 +167,19 @@ pub(super) struct Placement {
 
 impl Placement {
     pub(super) fn prepare(layout: &Value, cargo: &Value) -> Option<Self> {
-        let mut stock = Stock::deserialize(&cargo["stock"][0]).ok()?;
-        if stock.id != 1
-            || stock.body != 2
-            || stock.anchor != 0
-            || stock.local.is_some()
-            || stock.spec.owned
-            || stock.spec.part_id.is_none()
-        {
+        let placed = Self::piece(layout, cargo, 0)?;
+        (placed.stock.id == 1 && placed.stock.body == 2 && !placed.stock.spec.owned)
+            .then_some(placed)
+    }
+
+    /// One product of a compiled layout, by its stock row.
+    pub(super) fn piece(layout: &Value, cargo: &Value, row: usize) -> Option<Self> {
+        let mut stock = Stock::deserialize(cargo["stock"].get(row)?).ok()?;
+        if stock.anchor != 0 || stock.local.is_some() || stock.spec.part_id.is_none() {
             return None;
         }
-        let body = crate::layout::Body::deserialize(&layout["bodies"][1]).ok()?;
+        let at = (stock.body as usize).checked_sub(1)?;
+        let body = crate::layout::Body::deserialize(layout["bodies"].get(at)?).ok()?;
         body.validate().ok()?;
         let key = stock.spec.shape.as_ref()?;
         let shape = cargo["shapeRefs"].get(key)?;
@@ -385,6 +387,8 @@ pub struct Cargo {
     changes: HashMap<String, Change>,
     hands: grips::Hands,
     units: Vec<loads::Unit>,
+    /// Placed products that became another one. An edit does not make them again.
+    spent: std::collections::HashSet<String>,
     layout_changed: bool,
     parcels: Parcels,
     pub layout_revision: u64,
@@ -505,6 +509,7 @@ impl Cargo {
                 .collect(),
             hands: grips::Hands::new(c.grips),
             units: c.units,
+            spent: std::collections::HashSet::new(),
         };
         cargo.sample()?;
         Ok(cargo)
@@ -671,6 +676,10 @@ impl Cargo {
 
     pub(super) fn pending_units(&self) -> bool {
         !self.units.is_empty()
+    }
+
+    pub(super) fn is_spent(&self, part: &str) -> bool {
+        self.spent.contains(part)
     }
 
     /// A user deletion does not count as a completed product. Keep creation

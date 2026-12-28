@@ -377,7 +377,8 @@ impl Drive {
         let origin = serde_json::from_value(part["pos"].clone()).map_err(|e| e.to_string())?;
         let bodies: Vec<u32> =
             serde_json::from_value(part["bodies"].clone()).map_err(|e| e.to_string())?;
-        let mounted = if part["movingDeck"] == true {
+        // A chain transfer moves its own deck and commands it in world space.
+        let mounted = if part["movingDeck"] == true && !matches!(settings.mode, Mode::Plain) {
             let [id] = bodies[..] else {
                 return Err("Expected one mounted conveyor body".into());
             };

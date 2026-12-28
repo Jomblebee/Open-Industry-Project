@@ -17,7 +17,7 @@ fn offsets_and_limits_drive_parented_colliders_beams_and_zones() {
         {"name":"outlet","offset":[1,0,0],"zone":{"size":[2,1,1]},"shape":{"kind":"frame"}}
     ],"joints":[{"name":"raise","link":"body","type":"prismatic","axis":[0,1,0],"min":0.2,"max":1}]});
     let mut row = template();
-    assemble(&geometry, &json!({"width":4,"reach":7}), &mut row).unwrap();
+    assemble(&geometry, &json!({"width":4,"reach":7}), &Value::Null, &mut row).unwrap();
     let part = &row["parts"][0];
     let rig = &part["rig"];
     assert_eq!(rig["packet"][5].as_f64(), Some(1.));
@@ -32,13 +32,13 @@ fn offsets_and_limits_drive_parented_colliders_beams_and_zones() {
 #[test]
 fn reject_cycles_unbound_joints_and_unsupported_geometry() {
     let mut g = json!({"kind":"rig","links":[{"name":"a","parent":"a","shape":{"kind":"box","size":[1,1,1]}}],"joints":[]});
-    assert!(assemble(&g, &json!({}), &mut template()).is_err());
+    assert!(assemble(&g, &json!({}), &Value::Null, &mut template()).is_err());
     g["links"][0].as_object_mut().unwrap().remove("parent");
     g["joints"] = json!([{"name":"axis","link":"missing"}]);
-    assert!(assemble(&g, &json!({}), &mut template()).is_err());
+    assert!(assemble(&g, &json!({}), &Value::Null, &mut template()).is_err());
     g["joints"] = json!([]);
     g["links"][0]["shape"]["kind"] = "unbound".into();
-    assert!(assemble(&g, &json!({}), &mut template()).is_err());
+    assert!(assemble(&g, &json!({}), &Value::Null, &mut template()).is_err());
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn a_load_cell_requires_one_solid_box() {
         {"name":"plate","shape":{"kind":"box","size":[1.2,0.1,1]},"loadCell":true}
     ],"joints":[]});
     let mut row = template();
-    assemble(&g, &json!({}), &mut row).unwrap();
+    assemble(&g, &json!({}), &Value::Null, &mut row).unwrap();
     let cell = &row["parts"][0]["loadCells"][0];
     assert_eq!(cell["body"], 2);
     assert_eq!(cell["half"], json!([0.6, 0.05, 0.5]));
@@ -59,11 +59,11 @@ fn a_load_cell_requires_one_solid_box() {
     ] {
         let mut invalid = g.clone();
         invalid["links"][0][field] = value;
-        assert!(assemble(&invalid, &json!({}), &mut template()).is_err());
+        assert!(assemble(&invalid, &json!({}), &Value::Null, &mut template()).is_err());
     }
     g["links"][0]["loadCell"] = false.into();
     let mut row = template();
-    assemble(&g, &json!({}), &mut row).unwrap();
+    assemble(&g, &json!({}), &Value::Null, &mut row).unwrap();
     assert!(row["parts"][0].get("loadCells").is_none());
 }
 
@@ -160,20 +160,20 @@ fn an_aimed_child_follows_a_clamped_joint_chain_declared_in_reverse() {
 
     rig["joints"][1]["mimic"]["joint"] = "last".into();
     assert!(
-        assemble(&rig, &json!({}), &mut template())
+        assemble(&rig, &json!({}), &Value::Null, &mut template())
             .unwrap_err()
             .contains("mimic cycle")
     );
     rig["joints"][1]["mimic"]["joint"] = "bad".into();
     assert!(
-        assemble(&rig, &json!({}), &mut template())
+        assemble(&rig, &json!({}), &Value::Null, &mut template())
             .unwrap_err()
             .contains("Unknown mimic joint")
     );
     rig["joints"][1]["mimic"]["joint"] = "slide".into();
     rig["links"][1]["aim"]["up"] = json!([0, 0, 0]);
     assert!(
-        assemble(&rig, &json!({}), &mut template())
+        assemble(&rig, &json!({}), &Value::Null, &mut template())
             .unwrap_err()
             .contains("aim up")
     );
@@ -310,7 +310,7 @@ fn compare_editor_rig_bindings() {
         row["parts"][0]["kind"] = reference["parts"][0]["kind"].clone();
         row["poses"][0] = reference["poses"][0].clone();
         row["layout"]["bodies"][0] = reference["layout"]["bodies"][0].clone();
-        assemble(&case["geometry"], &reference["defaults"], &mut row)
+        assemble(&case["geometry"], &reference["defaults"], &Value::Null, &mut row)
             .unwrap_or_else(|e| panic!("{id}: {e}"));
         // Array copies keep the delta separate until the placement rotates it.
         // Compare the exact solver words after the same identity placement

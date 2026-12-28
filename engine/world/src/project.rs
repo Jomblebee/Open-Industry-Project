@@ -150,7 +150,7 @@ pub(super) fn signature(pkg: &Value, authored: bool) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
 }
 
-fn bind_package(
+pub(crate) fn bind_package(
     catalog: &[Value],
     package: &Value,
     expected: Option<&Value>,
@@ -184,7 +184,7 @@ fn bind_package(
 
 // A project can replace a catalog ID and also use a renamed copy of the
 // original machine. Resolve both against the same unmodified templates.
-fn install_packages(catalog: &mut Vec<Value>, local: Vec<Value>) {
+pub(crate) fn install_packages(catalog: &mut Vec<Value>, local: Vec<Value>) {
     let original = catalog.len();
     // Each recipe was built from the templates alone, so give those that make
     // products the project's own as well.

@@ -26,3 +26,11 @@ export function flexPolyline(points: readonly (readonly number[])[]): [number, n
 export function flexStations(points: readonly (readonly number[])[], n: number): FlexStations {
   return rustFlexStations(points, n)
 }
+
+const FLEX_SECTIONS = 16
+
+/** The hinge angles of a flex conveyor's bed laid along `points`, by joint name. */
+export function flexHinges(points: readonly (readonly number[])[]): Record<string, number> {
+  const { turns } = flexStations(points, FLEX_SECTIONS)
+  return Object.fromEntries(turns.map((turn, i) => ['h' + i, turn]))
+}

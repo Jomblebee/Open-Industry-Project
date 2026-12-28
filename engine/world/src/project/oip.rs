@@ -8,8 +8,7 @@ fn geometry(package: &Value, script: &Value) -> Result<Value, String> {
     let geo = &package["geometry"];
     let controller = script["controller"]["kind"].as_str();
     let moving_bed = matches!(controller, Some("flex" | "turntable"));
-    let drawn =
-        geo["kind"] == "drawn" && script["draw"].is_object() && !package["conveyor"].is_object();
+    let drawn = geo["kind"] == "drawn" && (script["draw"].is_object() || script["drawing"].is_string());
     if (geo["kind"] != "rig" && !drawn)
         || package.get("assembly").is_some()
         || (package.get("holds").is_some() && controller != Some("dispenser"))
@@ -47,7 +46,7 @@ fn geometry(package: &Value, script: &Value) -> Result<Value, String> {
     Ok(geo)
 }
 
-fn declaration(mut script: Value, geo: &Value) -> Result<Value, String> {
+fn declaration(script: &mut Value, geo: &Value) -> Result<Value, String> {
     let links = geo["links"].as_array().ok_or("Missing links")?;
     let joints = geo["joints"].as_array().ok_or("Missing joints")?;
     let mut lamps = std::collections::BTreeSet::new();
@@ -64,6 +63,11 @@ fn declaration(mut script: Value, geo: &Value) -> Result<Value, String> {
             if let Some(name) = lamp.get("name").unwrap_or(&link["name"]).as_str() {
                 lamps.insert(name);
             }
+        }
+    }
+    for mesh in script["draw"]["meshes"].as_array().into_iter().flatten() {
+        for lamp in mesh["lamps"].as_array().into_iter().flatten() {
+            lamps.extend(lamp["name"].as_str());
         }
     }
     for joint in joints {
@@ -325,6 +329,17 @@ fn compiled(
     {
         return Ok(row);
     }
+    // A drawing from the catalog is named, so its lamps and solids come from there.
+    if let Some(name) = script["drawing"].as_str() {
+        script["draw"] = if crate::contact_scene::conveyor::draws(name) {
+            name.into()
+        } else {
+            templates
+                .iter()
+                .find(|row| row["drawing"]["name"] == name)
+                .map_or(Value::Bool(false), |row| row["drawing"]["draw"].clone())
+        };
+    }
     let geo = if pkg["geometry"]["kind"] == "cargo" {
         pkg["geometry"].clone()
     } else {
@@ -415,10 +430,14 @@ fn compiled(
         }
     }
     let drawn = geo["kind"] == "drawn";
+    row["declaration"] = declaration(&mut script, &geo)?;
     if drawn {
         row["draw"] = script["draw"].take();
+        if pkg["geometry"]["conveys"] == true {
+            crate::contact_scene::conveyor::declare(&mut row, &pkg["geometry"]["bounds"], templates)
+                .ok_or("Missing conveyor defaults")?;
+        }
     }
-    row["declaration"] = declaration(script, &geo)?;
     // Every placement copies the declaration: keep its logic's code as one string, not a JSON number per word.
     if let Some(code) = row["declaration"].get_mut("program").and_then(|p| p.get_mut("code"))
         && let Some(packed) = code.as_array().and_then(|words| crate::packed::pack(words))
@@ -677,6 +696,22 @@ pub(crate) fn configure_device(row: &mut Value, part: &Value) -> Result<(), Stri
     install_device(row, ops)
 }
 
+/// Rebuild the rig of a catalog machine from its authored links, for a setting
+/// that moves or resizes them. The controller's other bindings stay as they are.
+pub(crate) fn rebuild(row: &mut Value, part: &Value) -> Result<(), String> {
+    let geometry = row["motionRig"].take();
+    let kind = row["parts"][0]["rig"]["kind"].clone();
+    row["geometry"] = geometry.clone();
+    assemble(row, part)?;
+    let rig = &mut row["parts"][0]["rig"];
+    rig["kind"] = kind;
+    if rig["kind"] == "gantry" {
+        let params = rig["params"].clone();
+        controls::gantry(row, &geometry, &params)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn assemble(row: &mut Value, part: &Value) -> Result<(), String> {
     // A catalog recipe has a bound default rig. Reuse it when only the
     // component ports changed, including for large banks of identical eyes.
@@ -702,7 +737,10 @@ pub(crate) fn assemble(row: &mut Value, part: &Value) -> Result<(), String> {
         install_device(row, ops)?;
     }
     if row.get("draw").is_some() {
-        super::drawing::assemble(row, &params)?;
+        // The bed resolver has already placed a conveyor's deck and solids.
+        if row.get("drawnBed").is_none() {
+            super::drawing::assemble(row, &params)?;
+        }
         let device = row["parts"][0].as_object_mut().ok_or("Missing device")?;
         device.remove("beams");
         device.remove("zones");
@@ -723,6 +761,7 @@ pub(crate) fn assemble(row: &mut Value, part: &Value) -> Result<(), String> {
             });
         if row["cut"] != true
             && !placed_array
+            && !super::rig::world_aligned(&row["geometry"])
             && !array_beams
             && part["params"]
                 .as_object()
@@ -753,9 +792,9 @@ pub(crate) fn assemble(row: &mut Value, part: &Value) -> Result<(), String> {
     }
     let geo = row["geometry"].take();
     if row["machine"] == true {
-        controls::assemble(row, &declaration, &geo, &params)?;
+        controls::assemble(row, &declaration, &geo, &params, part)?;
     } else {
-        super::rig::assemble(&geo, &params, row)?;
+        super::rig::assemble(&geo, &params, part, row)?;
     }
     if declaration["controller"]["kind"] == "scanner" {
         row["parts"][0]["rig"]["kind"] = "scanner".into();

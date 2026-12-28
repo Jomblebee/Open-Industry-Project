@@ -421,6 +421,32 @@ impl<P: Output> Run<P> {
         P::post(json!({"type":"worldCapabilities","guided":false,"editable":self.edits.is_some()}))
     }
 
+    /// Edit the running machines. False when the edit needs the other host.
+    fn edit_scene(&mut self, msg: &Value) -> Result<bool, String> {
+        self.motion.stop();
+        let catalog = self.motion.catalog();
+        if let Some(edits) = &mut self.edits {
+            let Some(prepared) = edits.prepare_apply(&self.world, msg, catalog)? else {
+                return Ok(false);
+            };
+            self.settle_scans()?;
+            if let Some(edits) = &mut self.edits {
+                edits.commit_apply(&mut self.world, prepared)?;
+            }
+            return Ok(true);
+        }
+        let Some(scene) = self.guided_scene.as_deref() else {
+            return Ok(false);
+        };
+        let Some(edit) = self.world.prepare_guided_edit(scene, msg, catalog)? else {
+            return Ok(false);
+        };
+        self.settle_scans()?;
+        self.edits = Some(edit.commit(&mut self.world)?);
+        self.entered_contacts()?;
+        Ok(true)
+    }
+
     fn transfer(&mut self) -> Result<(), String> {
         if let Some(tags) = &mut self.tags {
             tags.flush::<P>()?;
@@ -591,28 +617,12 @@ impl<P: Output> Run<P> {
             // Authored rows for a live body follow adopt and moveBody. A body
             // removed since the last UI frame needs full scene reconciliation.
             "updatePatch" | "update" => {
-                self.motion.stop();
                 let mut msg = msg;
                 let full = msg["type"] == "update";
                 let preview = msg["preview"] == true;
-                let catalog = self.motion.catalog();
-                let accepted = if let Some(edits) = &mut self.edits {
-                    if let Some(prepared) = edits.prepare_apply(&self.world, &msg, catalog)? {
-                        self.settle_scans()?;
-                        self.edits
-                            .as_mut()
-                            .unwrap()
-                            .commit_apply(&mut self.world, prepared)?;
-                        true
-                    } else {
-                        false
-                    }
-                } else if let Some(scene) = self.guided_scene.as_deref()
-                    && let Some(edit) = self.world.prepare_guided_edit(scene, &msg, catalog)?
-                {
-                    self.settle_scans()?;
-                    self.edits = Some(edit.commit(&mut self.world)?);
-                    self.entered_contacts()?;
+                let accepted = if self.edits.is_some() {
+                    self.edit_scene(&msg)?
+                } else if self.guided_scene.is_some() && self.edit_scene(&msg)? {
                     true
                 } else if !full {
                     msg["changes"].as_array().is_some_and(|rows| {
@@ -699,7 +709,8 @@ impl<P: Output> Run<P> {
                 let pkg = &msg["pkg"];
                 let id = pkg["id"].as_str().ok_or("Missing package ID")?;
                 let prepared = self.world.prepare_package(pkg);
-                if matches!(prepared, Ok(None)) {
+                let rebuilds = matches!(prepared, Ok(None));
+                if rebuilds && !self.edit_scene(&msg)? {
                     self.queued.push(msg);
                     return self.transfer();
                 }
@@ -740,7 +751,11 @@ impl<P: Output> Run<P> {
                             )?;
                         }
                     }
-                    Ok(None) => unreachable!(),
+                    Ok(None) => {
+                        self.settle_scans()?;
+                        self.record(msg);
+                        self.last_watch = None;
+                    }
                 }
                 schedule(Command::Dirty, 0., 0., 0., self)?;
             }

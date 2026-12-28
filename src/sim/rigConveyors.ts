@@ -54,27 +54,32 @@ export function attachRigConveyors(factory: DeckBodies, bus: Pick<BehaviorBus, '
     }
     const wp = qApply(partQuat, lp.pos)
     const he = linkHalfExtents(link, part.params as RigParams) // resolved box half-extents (C-paramgeo aware)
-    const cx = part.position[0] + wp[0], cy = part.position[1] + wp[1], cz = part.position[2] + wp[2]
     const dq = qMul(partQuat, lp.quat) // world deck orientation: part yaw ∘ bed tilt
     // A raised deck must lift its load as well as carry it along the top face.
     const jointDriven = linkMovesAtRuntime(geo, link.name, subPosed)
     const turned = tilted || Math.abs(lp.quat[0]) > 1e-9 || Math.abs(lp.quat[1]) > 1e-9 || Math.abs(lp.quat[2]) > 1e-9
-    const body = jointDriven
-      ? factory.addKinematicBoxQuat(he[0], he[1], he[2], [cx, cy, cz], dq, friction)
-      : tan || turned
-        ? factory.addStaticBoxQuat(he[0], he[1], he[2], cx, cy, cz, { x: dq[0], y: dq[1], z: dq[2], w: dq[3] }, friction)
-        : factory.addStaticBox(he[0], he[1], he[2], cx, cy, cz, part.rotationY, friction)
-    // A mounted drive's quaternion already includes the incline. Explicit
-    // world velocity commands and transfer devices keep their own direction.
-    if (jointDriven && decks.length === 1 && hasLinearSurfaceDrive(rec.handle)) rec.movingDeck = true
-    const entry: ConveyorEntry = { kind: 'linear', vx: 0, vy: 0, vz: 0, ...(tan && !rec.movingDeck ? { tan } : {}) }
-    factory.registerConveyorBody(body, [entry], DECK_AXES)
-    ;(rec.conveyorEntries ??= []).push(entry)
-    ;(rec.deckBodies ??= []).push(body)
-    ;(rec.deckLinks ??= []).push(link.name)
-    curvePoses.push(jointDriven ? null : { c: [cx, cy, cz], q: dq, hx: he[0] })
-    built.set(link.name, body)
-    if (jointDriven) bodies.push({ name: link.name, body, id: body.id })
+    // every copy of a repeated belt carries, all at the link's speed
+    const copies = link.array ? arrayInstanceDeltas(link.array, part.params as RigParams, { worldPos: part.position, worldRotY: part.rotationY }, link.showParam) : [null]
+    for (const delta of copies) {
+      const d = delta ? qApply(dq, delta) : [0, 0, 0]
+      const cx = part.position[0] + wp[0] + d[0]!, cy = part.position[1] + wp[1] + d[1]!, cz = part.position[2] + wp[2] + d[2]!
+      const body = jointDriven
+        ? factory.addKinematicBoxQuat(he[0], he[1], he[2], [cx, cy, cz], dq, friction)
+        : tan || turned
+          ? factory.addStaticBoxQuat(he[0], he[1], he[2], cx, cy, cz, { x: dq[0], y: dq[1], z: dq[2], w: dq[3] }, friction)
+          : factory.addStaticBox(he[0], he[1], he[2], cx, cy, cz, part.rotationY, friction)
+      // A mounted drive's quaternion already includes the incline. Explicit
+      // world velocity commands and transfer devices keep their own direction.
+      if (jointDriven && decks.length === 1 && copies.length === 1 && hasLinearSurfaceDrive(rec.handle)) rec.movingDeck = true
+      const entry: ConveyorEntry = { kind: 'linear', vx: 0, vy: 0, vz: 0, ...(tan && !rec.movingDeck ? { tan } : {}) }
+      factory.registerConveyorBody(body, [entry], DECK_AXES)
+      ;(rec.conveyorEntries ??= []).push(entry)
+      ;(rec.deckBodies ??= []).push(body)
+      ;(rec.deckLinks ??= []).push(link.name)
+      curvePoses.push(jointDriven ? null : { c: [cx, cy, cz], q: dq, hx: he[0] })
+      built.set(link.name, body)
+      if (jointDriven) bodies.push({ name: link.name, body, id: body.id, ...(delta ? { offset: delta } : {}) })
+    }
   }
   const curves = deckCurves(curvePoses)
   if (curves.some((c) => c !== null)) rec.deckCurves = curves

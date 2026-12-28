@@ -1,6 +1,7 @@
 //! Live edits reuse the running solver, controller and product ownership.
 //! Validate every changed definition before removing the first old body.
 use super::building::{Building, extent};
+use super::stock::is_unit;
 use super::swap::{Compiled, Swap};
 use super::{Assembly, HashMap, HashSet, Value, conveyor};
 use crate::cargo::{Holder, Placement};
@@ -25,6 +26,8 @@ pub struct SceneEdits {
     /// Belt slots of machines that left.
     pub(super) free: BTreeSet<usize>,
     sources: Value,
+    /// Project definitions by package id, for a save that sends the script alone.
+    pub(super) library: Arc<Rows>,
     floor: u32,
     slab: Option<[u32; 25]>,
 }
@@ -78,6 +81,15 @@ fn scripted(row: &Value) -> bool {
 
 /// Values by package id.
 type Rows = HashMap<String, Value>;
+
+/// Package definitions over the ones a run holds.
+#[derive(Clone, Default)]
+pub(super) struct Definitions {
+    pub(super) signatures: Rows,
+    pub(super) recipes: Rows,
+    pub(super) library: Rows,
+    pub(super) changed: HashSet<String>,
+}
 
 pub(crate) enum PreparedEdit {
     InPlace(Box<InPlace>),
@@ -232,6 +244,15 @@ impl SceneEdits {
             ground: None,
             compiled: None,
             free: BTreeSet::new(),
+            library: Arc::new(
+                ["library", "sources", "packages"]
+                    .iter()
+                    .filter_map(|key| scene[*key].as_array())
+                    .flatten()
+                    .filter(|pkg| pkg.get("geometry").is_some())
+                    .filter_map(|pkg| Some((pkg["id"].as_str()?.to_owned(), pkg.clone())))
+                    .collect(),
+            ),
             sources: if let Some(sources) = scene.get("sources") {
                 serde_json::json!({"sources":sources,"packages":scene["packages"]})
             } else {
@@ -558,23 +579,137 @@ impl SceneEdits {
         edit: &Value,
         catalog: &[u8],
     ) -> Result<Option<PreparedEdit>, String> {
-        if edit["syncPackages"] == true {
-            return Ok(None);
-        }
         let Some((signatures, recipes)) = self.definitions(edit, catalog)? else {
             return Ok(None);
         };
-        if let Some(prepared) =
-            self.prepare_in_place(world, edit, signatures.clone(), recipes.clone())?
+        let packages = if edit["type"] == "reloadPackage" {
+            std::slice::from_ref(&edit["pkg"])
+        } else if edit["syncPackages"] == true {
+            edit["scene"]["packages"].as_array().map_or(&[][..], Vec::as_slice)
+        } else {
+            &[]
+        };
+        if packages.is_empty()
+            && let Some(prepared) =
+                self.prepare_in_place(world, edit, signatures.clone(), recipes.clone())?
         {
             return Ok(Some(PreparedEdit::InPlace(Box::new(prepared))));
         }
         if edit["preview"] == true {
             return Ok(None);
         }
+        let mut now = Definitions {
+            signatures: (*self.signatures).clone(),
+            ..Definitions::default()
+        };
+        let mut templates = None;
+        for pkg in world.reloaded_scripts.values() {
+            if !self.redefine(&mut now, pkg, catalog, &mut templates)? {
+                return Ok(None);
+            }
+        }
+        let mut next = now.clone();
+        for (id, signature) in signatures {
+            next.signatures.entry(id).or_insert(signature);
+        }
+        next.recipes.extend(recipes);
+        for pkg in packages {
+            if !self.redefine(&mut next, pkg, catalog, &mut templates)? {
+                return Ok(None);
+            }
+        }
         Ok(self
-            .prepare_swap(world, edit, signatures, recipes)
+            .prepare_swap(world, edit, &now, next)
             .map(|swap| PreparedEdit::Swap(Box::new(swap))))
+    }
+
+    /// Take a saved definition. False when it needs the other host.
+    fn redefine(
+        &self,
+        to: &mut Definitions,
+        pkg: &Value,
+        catalog: &[u8],
+        templates: &mut Option<Vec<Value>>,
+    ) -> Result<bool, String> {
+        let Some(id) = pkg["id"].as_str() else {
+            return Ok(false);
+        };
+        let mut whole = pkg.clone();
+        if pkg.get("geometry").is_none() {
+            let Some(base) = to.library.get(id).or_else(|| self.library.get(id)) else {
+                return Ok(false);
+            };
+            whole = base.clone();
+            for (key, value) in pkg.as_object().into_iter().flatten() {
+                whole[key] = value.clone();
+            }
+        }
+        let Ok(signature) = crate::project::signature(&whole, false) else {
+            return Ok(false);
+        };
+        if to.signatures.get(id).and_then(Value::as_str) == Some(signature.as_str()) {
+            return Ok(true);
+        }
+        if !whole["behavior"].as_str().is_some_and(oip_project::is_oip_script) {
+            return Ok(false);
+        }
+        if templates.is_none() {
+            let mut source: Value = serde_json::from_slice(catalog).map_err(|e| e.to_string())?;
+            *templates = source["binding"]["catalog"]["contact"]
+                .as_array_mut()
+                .map(std::mem::take);
+        }
+        let templates = templates.as_deref().ok_or("Missing contact catalog")?;
+        let stock = templates
+            .iter()
+            .find(|row| row["id"] == id && row["signature"] == signature.as_str());
+        let mut row = match stock {
+            Some(row) => row.clone(),
+            None => match crate::project::oip::recipe(&whole, &signature, templates) {
+                Ok(row) => row,
+                Err(_) => return Ok(false),
+            },
+        };
+        // The templates do not know the project's own products.
+        for field in ["products", "productTemplates"] {
+            let Some(list) = row.get_mut(field).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for maker in to.recipes.values().chain(self.catalog.values()) {
+                for (key, value) in maker[field].as_object().into_iter().flatten() {
+                    if !list.contains_key(key) {
+                        list.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        // A machine that makes this product holds a copy of its recipe.
+        let makers: Vec<_> = self
+            .catalog
+            .iter()
+            .filter(|(key, _)| !to.recipes.contains_key(*key))
+            .filter(|(_, row)| row.get("products").or(row.get("productTemplates")).is_some())
+            .map(|(key, row)| (key.clone(), row.clone()))
+            .collect();
+        let product = crate::project::oip::product(&row);
+        let template = crate::project::oip::product_template(&row);
+        if product.is_some() || template.is_some() {
+            to.recipes.extend(makers);
+            for maker in to.recipes.values_mut() {
+                for (field, made) in [("products", &product), ("productTemplates", &template)] {
+                    if let Some((key, value)) = made
+                        && let Some(list) = maker.get_mut(field).and_then(Value::as_object_mut)
+                    {
+                        list.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        to.recipes.insert(id.to_owned(), row);
+        to.signatures.insert(id.to_owned(), signature.into());
+        to.library.insert(id.to_owned(), whole);
+        to.changed.insert(id.to_owned());
+        Ok(true)
     }
 
     /// The signatures and recipes this edit can place, with the ones it brings.
@@ -636,6 +771,9 @@ impl SceneEdits {
                 let Some(id) = pkg["id"].as_str() else {
                     continue;
                 };
+                if pkg.get("geometry").is_some() && !self.library.contains_key(id) {
+                    Arc::make_mut(&mut self.library).insert(id.to_owned(), pkg.clone());
+                }
                 let computed = crate::project::signature(pkg, false).ok();
                 if !signatures.contains_key(id)
                     && let Some(ref sig) = computed
@@ -717,7 +855,9 @@ impl SceneEdits {
                 }
                 let id = row["id"].as_str().ok_or("Invalid part ID")?;
                 if same_binding(old, row)
-                    || (world.has_live_product(id) && row["packageId"] == old["packageId"])
+                    || (world.has_live_product(id)
+                        && row["packageId"] == old["packageId"]
+                        && !self.lookup(&recipes, row).is_some_and(is_unit))
                 {
                     patch.push((i, row.clone()));
                     continue;
@@ -758,7 +898,9 @@ impl SceneEdits {
                 };
                 if let Some(prev) = old.remove(id) {
                     if same_binding(prev, row)
-                        || (world.has_live_product(id) && row["packageId"] == prev["packageId"])
+                        || (world.has_live_product(id)
+                            && row["packageId"] == prev["packageId"]
+                            && !self.lookup(&recipes, row).is_some_and(is_unit))
                     {
                         continue;
                     }
@@ -1361,14 +1503,17 @@ pub(super) mod tests {
         let tags = &world.parts[0].frame.tags;
         assert_eq!(tags["Ticks"].as_f64(), Some(4.));
         assert_eq!(tags["Local"].as_f64(), Some(2.));
+        // A new tag name rebuilds the machine, with the saved code.
         counter["params"]["ticks"] = "Other".into();
         assert!(
-            !edits
+            edits
                 .apply(&mut world, &json!({"changes":[[0,counter]]}), CATALOG)
                 .unwrap()
         );
         world.step().unwrap();
-        assert_eq!(world.parts[0].frame.tags["Ticks"].as_f64(), Some(7.));
+        let before = world.parts[0].frame.tags["Other"].as_f64().unwrap();
+        world.step().unwrap();
+        assert_eq!(world.parts[0].frame.tags["Other"].as_f64(), Some(before + 3.));
     }
 
     #[test]
@@ -1506,10 +1651,8 @@ pub(super) mod tests {
         assert_eq!(world.motion_layout(), initial);
         assert_eq!(*edits.scene, [parcel.clone()]);
         let valid = change(json!([a, b]));
+        // A held product can go too.
         world.cargo.pin("parcel", true).unwrap();
-        assert!(!edits.apply(&mut world, &valid, CATALOG).unwrap());
-        assert_eq!(world.motion_layout(), initial);
-        world.cargo.pin("parcel", false).unwrap();
         assert!(edits.apply(&mut world, &valid, CATALOG).unwrap());
         let next = world.motion_layout();
         assert_eq!(next["partIds"], json!(["a", "b"]));

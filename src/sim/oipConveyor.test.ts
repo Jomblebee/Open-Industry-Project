@@ -257,7 +257,7 @@ describe('oip devices', () => {
     expect(settleIdlePose(source, params, 0, undefined, joints)?.joints.raise).toBeCloseTo(0.09)
     expect(settleIdlePose(source, params, 1, undefined, joints)?.joints.raise).toBeCloseTo(0)
     expect(params.active).toBe(true)
-    expect(settleIdlePose(eye.source, {})).toBeNull()
+    expect(settleIdlePose(eye.source, {})?.joints ?? {}).toEqual({})
   })
 
   it('reports the moving blade position through a REAL tag in metres, including when settled', () => {

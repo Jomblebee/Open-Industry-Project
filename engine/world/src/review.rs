@@ -32,7 +32,7 @@ pub(crate) fn apply_input(
     }
     match op {
         "runProgram" => world.attach_program_scene(input, None, scene, catalog, edits),
-        "reloadPackage" => world.reload_package(&input["pkg"]),
+        "reloadPackage" if world.reload_package(&input["pkg"])? => Ok(true),
         "stopProgram" => {
             world.stop_program();
             Ok(true)
@@ -44,7 +44,7 @@ pub(crate) fn apply_input(
         "setForces" | "forceTag" | "writePlcVars" | "setScanPeriod" | "controlMachinePlc" => {
             world.plc_command(input).map(|_| true)
         }
-        "update" | "updatePatch" => {
+        "update" | "updatePatch" | "reloadPackage" => {
             if let Some(edits) = edits {
                 edits.apply(world, input, catalog)
             } else {

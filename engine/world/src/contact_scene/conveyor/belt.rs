@@ -2,7 +2,7 @@ use super::*;
 
 impl Bed {
     pub(super) fn contact_belt(&self, row: &mut Value) -> Option<()> {
-        if row["parts"][0]["drive"]["surface"] != "linear" {
+        if !self.declared && row["parts"][0]["drive"]["surface"] != "linear" {
             return None;
         }
         let layout = &mut row["layout"];

@@ -7,7 +7,7 @@ import { behaviorOnlyChange } from '../core/parts/partReload'
 import type { AuthorableShapeKind } from './rigTree'
 import { prepareScriptCompiler } from '../core/parts/oipBackend'
 import { prepareLegacyJsCompat } from '../sim/legacyJsCompat'
-import type { IdleUseSession } from '../sim/idlePose'
+import type { UseSession } from '../sim/idlePose'
 import type { PartDiagnostic } from '../sim/validatePart'
 import { moveViewportState, persistViewportState } from './store/storePrefs'
 import { onCurrentDocumentChange, SCENE_SLOT, sceneSlotKey, slotDocumentId } from './project/documentStore'
@@ -1019,8 +1019,7 @@ export class EditorController {
     this.unsubscribeDocument()
     this.unsubscribePackages()
     this.lateScripts.dispose()
-    this.uses.pendingCompiler = undefined
-    clearTimeout(this.uses.nextPass)
+    this.uses.dispose()
     this.unsubscribeDiagnostics()
     window.removeEventListener('pagehide', this.flushCamera)
     this.view.onCameraSettled = null
@@ -1572,10 +1571,10 @@ export class EditorController {
    * Static idle actuation preview: while the sim is stopped, pose each sim-driven device (blade stop, safety
    * gate, diverter - a non-posable jointed rig) at the settled state its own behavior holds for the authored
    * params, so an author can see it actuate - flip the blade stop's `active` and watch the blade rise in the
-   * roller gap - without pressing Play. Fully derived (no separate idle pose to author): settleIdlePose runs
-   * the real behavior with neutral input, so the preview can't drift from the sim. Posable manipulators
+   * roller gap - without pressing Play. Fully derived (no separate idle pose to author): the engine runs
+   * the machine alone with neutral input (sim/restPoses.ts), so the preview can't drift from the sim. Posable manipulators
    * (robot/gantry/AGV) own their idle pose via the `pose` param + gizmo and are skipped; a continuous-motion
-   * joint (a turntable's spin) never settles and falls back to rest inside settleIdlePose.
+   * joint (a turntable's spin) never settles and falls back to rest.
    *
    * Memoized per part on (behavior source + params): a move-drag or selection keeps the same key and re-settles
    * nothing (position/rotation don't affect the pose). The run→stop edge and a package rebuild clear the memo
@@ -1588,11 +1587,11 @@ export class EditorController {
 
   /**
    * A stopped-scene Use on `partId` (pilot.ts idleUsePart, from C and E alike): the press goes to the device's live
-   * session, which is opened on the first press at the authored state. `key` is the idleKey the device is posed
-   * from; `open` builds its session. (internal - for controller/ modules)
+   * session, which is opened on the first press at the authored state. `zones` is what the part's places hold, as
+   * the stopped preview counts them. (internal - for controller/ modules)
    */
-  pressIdle(partId: string, key: string, open: () => IdleUseSession | null, link?: string): void {
-    useOps.pressIdle(this.uses, this, partId, key, open, link)
+  pressIdle(part: useOps.UsePart, pkg: useOps.UsePackage, zones: Record<string, number> | undefined, link?: string): void {
+    useOps.pressIdle(this.uses, this, part, pkg, zones, link)
   }
 
   /** Put an operated device back to its design (the Inspector's Reset): end its session and re-pose it. */
@@ -1611,7 +1610,7 @@ export class EditorController {
   }
 
   /** @internal test hook (e2e verify-walk-session): the devices a stopped-scene Use is operating, by part id */
-  get useSessions(): ReadonlyMap<string, { session: IdleUseSession; key: string }> {
+  get useSessions(): ReadonlyMap<string, { session: UseSession; key: string }> {
     return this.uses.sessions
   }
 

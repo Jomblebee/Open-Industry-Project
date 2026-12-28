@@ -2,7 +2,7 @@
 //! the compiled contract before installing those bindings on a placement.
 use serde_json::{Value, json};
 mod motion;
-pub(super) use motion::servo_axis;
+pub(super) use motion::{gantry, servo_axis};
 mod stations;
 
 fn controller_kind(template: &Value) -> Option<&str> {
@@ -204,6 +204,7 @@ pub(super) fn assemble(
     declaration: &Value,
     geo: &Value,
     params: &Value,
+    part: &Value,
 ) -> Result<(), String> {
     let controller = &declaration["controller"];
     let kind = controller["kind"]
@@ -235,7 +236,7 @@ pub(super) fn assemble(
     } else {
         row["parts"][0]["kind"] = kind.into();
     }
-    crate::project::rig::assemble(geo, params, row)?;
+    crate::project::rig::assemble(geo, params, part, row)?;
     match kind {
         "robot" => motion::robot(row, geo, params, &controller["definition"]["robot"]),
         "gantry" => motion::gantry(row, geo, params),

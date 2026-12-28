@@ -24,6 +24,7 @@ mod reload;
 pub use project::{Project, ProjectPlan, compile_project};
 pub mod presentation;
 pub mod review;
+mod rest;
 mod rig;
 mod scene;
 mod sensors;
@@ -46,6 +47,7 @@ use layout::{Contact, Layout};
 use oip_contact::bridge;
 use plc::Group as Plc;
 use rig::Rig;
+pub use rest::Rest;
 pub use scene::compile_scene;
 use sensors::{Grid, Sensors};
 use serde::Deserialize;
@@ -165,6 +167,8 @@ impl Part {
             {
                 Behavior::Device(Box::new(Device::bind(cfg, &layout.programs)?))
             }
+            // A conveyor whose settings hide its only belt has nothing to drive.
+            "" if rig.is_some() && cfg["slots"].is_array() => Behavior::Passive,
             _ => {
                 return Err(format!(
                     "Unsupported native part {id} ({})",
@@ -266,7 +270,9 @@ pub struct World {
     grid: Grid,
     components: Components,
     parts: Vec<Part>,
-    reloaded_scripts: std::collections::HashSet<String>,
+    /// Saved scripts that run on the parts they had. The next edit that rebuilds
+    /// a machine takes them into its definitions.
+    reloaded_scripts: std::collections::HashMap<String, std::sync::Arc<Value>>,
     parents: std::collections::HashMap<String, String>,
     facets: Vec<[f64; 16]>,
     hz: u32,

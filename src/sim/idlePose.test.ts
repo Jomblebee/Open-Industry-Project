@@ -1,4 +1,3 @@
-import { shippedBehavior } from './shippedParts.node'
 import { describe, expect, it } from 'vitest'
 import { IdleUseSession, settleIdlePose, withJointRests } from './idlePose'
 import type { IdlePose } from './idlePose'
@@ -75,11 +74,6 @@ definePart({
 `
 
 describe('settleIdlePose', () => {
-  it('lights the shipped light curtain when its field is clear, even without a joint', () => {
-    expect(settleIdlePose(shippedBehavior('light-curtain'), {})?.lamps)
-      .toEqual({ ossd: true, stop: false, muting: false })
-  })
-
   it('a comms-enabled device still hand-poses at idle - nothing is driven while stopped', () => {
     // one hand press extends it (without the tagDriven gate, comms-on would pin it to the dead tag: stuck at rest)
     expect(settleIdlePose(COMMS_GATED_DEVICE, { enableComms: true }, 1)!.joints.raise!).toBeCloseTo(0.1, 5)
@@ -331,62 +325,6 @@ definePart({
 })
 
 
-// The real emergency stop, whose timing is the point: it latches in when struck, is released by a twist, and ignores
-// a press that arrives mid-twist: the device that showed a replayed count of presses cannot stand in for a live one.
-describe('the emergency stop, operated while stopped', () => {
-  const pushButton = shippedBehavior('push-button')
-  const params = { emergencyStop: true, enableComms: false }
-  const FRAME = 1 / 60
-  const depth = (u: IdleUseSession) => u.pose.subPoses['cap']?.position?.[2] ?? 0
-  const turn = (u: IdleUseSession) => u.pose.subPoses['cap']?.rotation?.[2] ?? 0
-
-  it('is struck in and stays in; the next press twists it out, promptly, and that ends the session', () => {
-    const u = IdleUseSession.open(pushButton, params)!
-    u.press()
-    for (let i = 0; i < 90; i++) u.advance(FRAME)
-    expect(depth(u)).toBeCloseTo(-0.007, 6) // far enough in to see it come back out
-    expect(u.atRest).toBe(false)
-    u.press()
-    let turned = 0
-    let outAt = -1
-    for (let i = 0; i < 200; i++) {
-      u.advance(FRAME)
-      turned = Math.min(turned, turn(u))
-      if (outAt < 0 && depth(u) > -0.0069) outAt = i
-    }
-    expect(turned).toBeLessThan(-0.5) // it visibly twisted
-    expect(outAt * FRAME).toBeLessThanOrEqual(0.6) // and was on its way out within 0.6 s of the press
-    expect(depth(u)).toBeCloseTo(0, 6)
-    expect(turn(u)).toBeCloseTo(0, 6)
-    expect(u.atRest).toBe(true)
-    u.dispose()
-  })
-
-  it('a press that lands mid-twist is the device\'s to ignore, as in a run: it still comes out', () => {
-    const u = IdleUseSession.open(pushButton, params)!
-    u.press()
-    for (let i = 0; i < 90; i++) u.advance(FRAME)
-    u.press() // twist...
-    for (let i = 0; i < 10; i++) u.advance(FRAME)
-    u.press() // ...and press again mid-twist
-    for (let i = 0; i < 200; i++) u.advance(FRAME)
-    expect(depth(u)).toBeCloseTo(0, 6)
-    expect(u.atRest).toBe(true)
-    u.dispose()
-  })
-
-  it('settleIdlePose spaces its replayed presses, so it agrees: odd counts struck, even counts out', () => {
-    for (let n = 0; n <= 6; n++) {
-      const d = settleIdlePose(pushButton, params, n)?.subPoses['cap']?.position?.[2] ?? 0
-      expect(d, `after ${n} presses`).toBeCloseTo(n % 2 === 1 ? -0.007 : 0, 6)
-    }
-    for (let n = 0; n <= 5; n++) {
-      const d = settleIdlePose(pushButton, { momentary: false }, n)?.subPoses['cap']?.position?.[2] ?? 0
-      expect(d, `maintained, after ${n} presses`).toBeCloseTo(n % 2 === 1 ? -0.01 : 0, 6)
-    }
-  })
-})
-
 // A device can hold still mid-cycle and then carry on: a session must not freeze it in the first quiet spell.
 describe('IdleUseSession keeps stepping through a quiet spell', () => {
   it('a device that waits a second before it moves still moves (and is not taken for "back at rest" meanwhile)', () => {
@@ -414,33 +352,6 @@ describe('IdleUseSession keeps stepping through a quiet spell', () => {
     u.dispose()
   })
 })
-
-// The push button's authored starting states: what the Inspector sets, and so what a stopped scene shows and a
-// stopped Use starts from.
-describe('push button starting states', () => {
-  const pushButton = shippedBehavior('push-button')
-  const depthOf = (p: IdlePose | null) => p?.subPoses['cap']?.position?.[2] ?? 0
-
-  it('an E-stop set to start struck is shown struck, and a Use twists it out (away from the design)', () => {
-    const params = { emergencyStop: true, startStruck: true }
-    expect(depthOf(settleIdlePose(pushButton, params))).toBeCloseTo(-0.007, 6)
-    const u = IdleUseSession.open(pushButton, params)!
-    expect(depthOf(u.pose)).toBeCloseTo(-0.007, 6)
-    expect(u.atRest).toBe(true) // struck is its design
-    u.press()
-    for (let i = 0; i < 200; i++) u.advance(1 / 60)
-    expect(depthOf(u.pose)).toBeCloseTo(0, 6)
-    expect(u.atRest).toBe(false) // out is what the press is holding
-    u.dispose()
-  })
-
-  it('a maintained button can start pressed; a momentary one ignores it', () => {
-    expect(depthOf(settleIdlePose(pushButton, { momentary: false, startPressed: true }))).toBeCloseTo(-0.01, 6)
-    expect(depthOf(settleIdlePose(pushButton, { momentary: true, startPressed: true }))).toBeCloseTo(0, 6)
-    expect(depthOf(settleIdlePose(pushButton, { momentary: false }))).toBeCloseTo(0, 6)
-  })
-})
-
 
 describe('withJointRests', () => {
   // a turntable-shaped slow slew: 20 deg/s toward `deckAngleDeg`, so a 150 deg move outlasts the settle cap

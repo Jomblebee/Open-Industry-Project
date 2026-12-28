@@ -91,27 +91,30 @@ it('keeps the last valid code, wakes both sleeping placements and hands off only
   expect(frames.records.tags).toEqual({ a: { Light: true }, b: { Other: false } })
   const replacement = edit(source.replace('lit = saved', 'lit = !saved'))
   await session.command(replacement)
-  const after = await step(1, 4)
+  await step(1, 4)
   for (const partId of ['a', 'b']) {
     expect(posted).toContainEqual({ type: 'partDiagnostics', event: { kind: 'clear', partId } })
   }
   expect(frames.records.tags).toEqual({ a: { Light: false }, b: { Other: true } })
   expect(run.transfers).toBe(0)
-  const incompatible = edit(source.replaceAll('saved', 'fresh'))
+  // Another memory variable: the machines start again, still in the Rust world.
+  await session.command(edit(source.replaceAll('saved', 'fresh')))
+  const renamed = await step(1, 5)
+  expect(frames.records.tags).toEqual({ a: { Light: false }, b: { Other: false } })
+  expect(run.transfers).toBe(0)
+  const incompatible = edit('definePart({ step() {} })')
   await session.command(incompatible)
-  expect(run.transfers).toBe(1)
-  await session.transfer()
   const start = legacy[0]
   if (start?.type !== 'start' || !start.nativeResume) throw Error('Missing handoff state')
-  expect(start.nativeLayoutId).toBe(after.rigLayout)
+  expect(start.nativeLayoutId).toBe(renamed.rigLayout)
   expect(legacy.filter(m => m.type === 'reloadPackage')).toEqual([incompatible])
   const { inputs, end, finalWorld } = start.nativeResume
-  expect(inputs.filter(row => row.input.type === 'reloadPackage')).toEqual([{ step: 5, input: replacement }])
+  expect(inputs.filter(row => row.input.type === 'reloadPackage')).toMatchObject([{ step: 5, input: replacement }, { step: 6 }])
   const host = new SimulationEngine(await initContacts(), start.scene, { hz: start.hz })
   try {
     const replay = replayInto(host, { scene: start.scene, hz: start.hz, physics: 'rust', checks: [], inputs, end, finalWorld })
     expect(replay.mismatch).toBeNull()
-    expect(host.world.behaviorTagWrites()).toEqual({ Light: false, Other: true })
+    expect(host.world.behaviorTagWrites()).toEqual({ Light: false, Other: false })
   } finally { host.dispose() }
 })
 

@@ -23,6 +23,7 @@ export interface RigBodySink<Body = RigBody['body'], Id = RigBody['id']> {
   kinematicCylinderQuat(radius: number, halfHeight: number, pos: Vec3, quat: Quat, friction: number): Body
   staticBox(hx: number, hy: number, hz: number, x: number, y: number, z: number, rotationY: number, friction: number): Body
   staticBoxQuat(hx: number, hy: number, hz: number, pos: Vec3, quat: Quat, friction: number): Body
+  staticCylinderQuat(radius: number, halfHeight: number, pos: Vec3, quat: Quat, friction: number): Body
   bodyId(body: Body): Id
   registerConveyor(body: Body, entries: ConveyorEntry[]): void
 }
@@ -170,6 +171,7 @@ export function buildRigBodies<Body, Id>(sink: RigBodySink<Body, Id>, geo: Extra
       // world-phase array-links (e.g. roller beds) need the part placement so copies land on the shared
       // world pitch grid; the centred default ignores the seam (docs/seam-resolvers.md).
       const seam = { worldPos: pos, worldRotY: rotationY }
+      const turned = rootQuat || lp.quat.some((x, i) => i < 3 && Math.abs(x) > 1e-9)
       for (const delta of arrayInstanceDeltas(link.array, params, seam, link.showParam)) {
         const d = qApply(world.quat, delta) // instance offset (container-local) → world
         if (moving) {
@@ -177,8 +179,9 @@ export function buildRigBodies<Body, Id>(sink: RigBodySink<Body, Id>, geo: Extra
           const body = link.shape.kind === 'cylinder'
             ? sink.kinematicCylinderQuat(he[0], he[1], at, world.quat, friction)
             : sink.kinematicBoxQuat(he[0], he[1], he[2], at, world.quat, friction)
-          out.push({ name, body, id: sink.bodyId(body), offset: delta })
-        } else if (rootQuat) sink.staticBoxQuat(he[0], he[1], he[2], [world.pos[0] + d[0], world.pos[1] + d[1], world.pos[2] + d[2]], world.quat, friction)
+          out.push({ name, body, id: sink.bodyId(body), offset: guardOffset ? [delta[0], delta[1], delta[2] + guardOffset[2]] : delta })
+        } else if (link.shape.kind === 'cylinder') sink.staticCylinderQuat(he[0], he[1], [world.pos[0] + d[0], world.pos[1] + d[1], world.pos[2] + d[2]], world.quat, friction)
+        else if (turned) sink.staticBoxQuat(he[0], he[1], he[2], [world.pos[0] + d[0], world.pos[1] + d[1], world.pos[2] + d[2]], world.quat, friction)
         else sink.staticBox(he[0], he[1], he[2], world.pos[0] + d[0], world.pos[1] + d[1], world.pos[2] + d[2], rotationY, friction)
       }
       continue

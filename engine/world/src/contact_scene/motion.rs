@@ -7,6 +7,24 @@ pub(super) fn accepts(row: &Value) -> bool {
     matches!(row["parts"][0]["kind"].as_str(), Some("agv" | "robot"))
 }
 
+/// A gantry, wrapper or camera setting beyond its tags and the values its
+/// controller reads every step.
+pub(super) fn changes_rig(row: &Value, part: &Value) -> bool {
+    let Some(kind) = row["parts"][0]["rig"]["kind"].as_str() else {
+        return false;
+    };
+    row["motionRig"].is_object()
+        && matches!(kind, "gantry" | "wrapper" | "camera")
+        && part["params"].as_object().is_some_and(|params| {
+            params.iter().any(|(key, value)| {
+                row["defaults"].get(key) != Some(value)
+                    && row["ports"].get(key).is_none()
+                    && key != "enableComms"
+                    && !crate::rig::scalar_settings(kind).contains(&key.as_str())
+            })
+        })
+}
+
 pub(super) fn resolve(row: &Value, part: &Value) -> Option<Value> {
     let mut params = row["defaults"].clone();
     for (key, value) in part["params"].as_object()? {
@@ -268,6 +286,47 @@ mod tests {
         assert!((truck.pos.unwrap()[0] - 0.95).abs() < 1e-6);
         assert_eq!(arm.tags["Moving"], false);
         assert_eq!(arm.joints["j1"].as_f64(), Some(std::f64::consts::FRAC_PI_4));
+    }
+
+    #[test]
+    fn a_longer_gantry_reaches_past_the_standard_frame_on_time() {
+        let version =
+            serde_json::from_slice::<Value>(CATALOG).unwrap()["binding"]["scene"]["version"]
+                .clone();
+        let (speed, accel, target) = (1.25, 2.5, 2.5);
+        let project = json!({
+            "scene":{"version":version,"parts":[
+                {"id":"gantry","type":"part","packageId":"oip.gantry","position":[0,0,0],"rotationY":0,"params":{
+                    "frameLength":6,"speed":speed,"accel":accel,"mode":"position","executeTag":"Go",
+                    "targetXTag":"X","doneTag":"Done","faultTag":"Fault","actualXTag":"At"}}
+            ]},
+            "packages":[],"stScanMs":10,
+            "stProgram":"VAR_INPUT Fire : BOOL; Done : BOOL; Fault : BOOL; At : REAL; END_VAR VAR_OUTPUT X : REAL; Go : BOOL; END_VAR X := 2.5; Go := Fire;"
+        });
+        let mut world =
+            crate::World::from_plan(crate::compile_project(CATALOG, &project, 60).unwrap())
+                .unwrap();
+        let mut started = None;
+        let mut arrived = None;
+        for step in 0..300 {
+            if step == 5 {
+                world.input("Fire", true.into()).unwrap();
+            }
+            world.step().unwrap();
+            let frame = world.frames().next().unwrap().1;
+            assert_ne!(frame.tags.get("Fault"), Some(&Value::Bool(true)));
+            let x = frame.joints["x"].as_f64().unwrap();
+            if x > 0. && started.is_none() {
+                started = Some(step);
+            }
+            if (x - target).abs() < 1e-6 && arrived.is_none() {
+                arrived = Some(step);
+            }
+        }
+        // A trapezoidal move takes distance / speed plus one ramp, speed / accel.
+        let seconds = f64::from(arrived.unwrap() - started.unwrap()) / 60.;
+        let expected = target / speed + speed / accel;
+        assert!((seconds - expected).abs() < 0.05, "{seconds} s, expected {expected} s");
     }
 
     #[test]

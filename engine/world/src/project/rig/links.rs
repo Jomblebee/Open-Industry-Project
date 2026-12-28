@@ -178,6 +178,7 @@ pub(super) fn bind<'a>(
     geo: &'a Value,
     links: &'a [Value],
     params: Param,
+    scale: f64,
 ) -> Result<Bindings<'a>, String> {
     let joints = geo["joints"].as_array().ok_or("Expected rig joints")?;
     let names_of_links = names(links)?;
@@ -299,7 +300,8 @@ pub(super) fn bind<'a>(
     data.extend_from_slice(words);
     data.extend_from_slice(commands.as_flattened());
     let mut poses = vec![IDENTITY; links.len()];
-    let mut fk = Forward::new(&data, links.len(), 0, joints.len(), 1.).ok_or("Invalid rig plan")?;
+    let mut fk = Forward::new(&data, links.len(), 0, joints.len(), scale)
+        .ok_or("Invalid rig plan")?;
     let rest = vec![0.; joints.len()];
     fk.place(&rest, &mut poses, incline, IDENTITY);
     // The deck incline tilts colliders. Fixed detection zones stay in

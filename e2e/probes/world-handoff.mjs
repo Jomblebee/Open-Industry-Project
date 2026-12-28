@@ -34,10 +34,10 @@ export async function verifyWorldHandoff({ native, end, hz, checks }) {
     throw Error('Rust missed the tipped case: ' + JSON.stringify(paused))
   sim.setFlowBreakpoints({ kinds: [], stallSeconds: 3 })
 
-  // A source hot reload requires the script host. It must replay the
+  // A part that becomes JavaScript requires the script host. It must replay the
   // pause and inputs exactly before accepting the replacement definition.
   const button = getPackage('oip.push-button')
-  sim.reloadPackage({ ...button, behavior: button.behavior + '\n// live reload' })
+  sim.reloadPackage({ ...button, behavior: 'definePart({ step() {} })' })
   const next = await controller.stepBy({ steps: 1 })
   const resumed = await sim.readRun()
   const [tag, move, reload] = resumed.inputs.slice(-3)

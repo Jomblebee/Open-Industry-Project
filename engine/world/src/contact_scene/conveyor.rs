@@ -3,11 +3,13 @@
 mod authored;
 mod belt;
 mod curve;
+mod declared;
 mod roller;
 mod scene;
 mod spur;
 #[cfg(test)]
 mod tests;
+pub(crate) use declared::{conveys, declare, draws};
 pub(crate) use scene::resolve;
 
 use oip_part_geometry::belt_path::{
@@ -36,11 +38,16 @@ pub(super) fn world_guards(recipe: &Value) -> bool {
     matches!(
         kind(recipe),
         Some(BELT | CURVE | CURVED_ROLLER | SPUR | SPUR_ROLLER)
-    )
+    ) || declared::hosted_guards(recipe)
+}
+
+/// A drawn conveyor runs level whatever its pitch and roll.
+pub(super) fn level(recipe: &Value) -> bool {
+    world_guards(recipe) || conveys(recipe)
 }
 
 pub(super) fn world_facets(recipe: &Value) -> bool {
-    matches!(kind(recipe), Some(CURVE | CURVED_ROLLER))
+    matches!(kind(recipe), Some(CURVE | CURVED_ROLLER)) || declared::turning(recipe)
 }
 
 pub(crate) fn field(recipe: &Value, key: &str) -> bool {
@@ -58,6 +65,7 @@ pub(crate) fn field(recipe: &Value, key: &str) -> bool {
                 | "frameHeight"
                 | "beltColor"
                 | "beltTexture"
+                | "guardHoles"
         ),
         Some(SPUR | SPUR_ROLLER) => matches!(
             key,
@@ -77,6 +85,9 @@ pub(crate) fn field(recipe: &Value, key: &str) -> bool {
                 | "rollerClass"
                 | "guardExtents"
                 | "guardGaps"
+                | "guardHoles"
+                | "guardMitres"
+                | "railCuts"
         ),
         Some(BELT | ROLLER)
             if matches!(
@@ -91,7 +102,14 @@ pub(crate) fn field(recipe: &Value, key: &str) -> bool {
             "height"
                 | "segments"
                 | "guardOpenings"
-                // The rest only change the drawing.
+                // The rest only change the drawing. The editor writes the
+                // segments that a preset stands for.
+                | "shapePreset"
+                | "guardExtents"
+                | "guardHoles"
+                | "guardMitres"
+                | "railCuts"
+                | "legRests"
                 | "frameRails"
                 | "beltColor"
                 | "beltTexture"
@@ -126,6 +144,11 @@ fn positive(v: &Value) -> Option<f64> {
 #[derive(Default)]
 pub(crate) struct Bed {
     authored: bool,
+    declared: bool,
+    loose: bool,
+    stock_guards: bool,
+    frames: Vec<oip_part_geometry::sweep_path::SweepRowFrame>,
+    solids: Vec<crate::project::drawing::Solid>,
     branch: Option<Branch>,
     pub segments: Vec<BeltSegment>,
     pub colliders: Vec<BeltCollider>,
@@ -149,6 +172,7 @@ pub(crate) struct Bed {
 enum Branch {
     Curve(curve::Curve),
     Spur(spur::Spur),
+    Sweep,
 }
 
 impl Bed {
@@ -158,7 +182,10 @@ impl Bed {
 
     pub fn new(recipe: &Value, part: &Value) -> Option<Self> {
         let get = |key: &str| part["params"].get(key).unwrap_or(&recipe["defaults"][key]);
-        if authored::straight(recipe) {
+        if conveys(recipe) {
+            return Self::declared(recipe, part);
+        }
+        if authored::bedded(recipe) {
             return Self::authored(recipe, part);
         }
         let width = positive(get("width"))?;
@@ -217,13 +244,7 @@ impl Bed {
                 )?;
                 bed.ends = spur.ends(bed.length);
                 bed.branch = Some(Branch::Spur(spur));
-                for hole in get("guardGaps").as_array()? {
-                    let side = hole[2].as_f64()?;
-                    if side.abs() == 1. {
-                        bed.openings[usize::from(side > 0.)]
-                            .push([hole[0].as_f64()?, hole[1].as_f64()?]);
-                    }
-                }
+                bed.gaps(get("guardGaps").as_array()?)?;
                 return Some(bed);
             }
             BELT => {
@@ -241,24 +262,7 @@ impl Bed {
                 if bed.segments.is_empty() {
                     return None;
                 }
-                let path = build_belt_path(&bed.segments, bed.height);
-                bed.colliders = belt_colliders(&path, 0.01);
-                if bed.colliders.is_empty() {
-                    return None;
-                }
-                for (i, (station, sign)) in
-                    [(path.top_length, 1.), (0., -1.)].into_iter().enumerate()
-                {
-                    let p = sample_belt_path(&path, station);
-                    let r = sign * path.height / 2.;
-                    bed.ends[i] = [
-                        p.x + libm::cos(p.angle) * r,
-                        p.y + libm::sin(p.angle) * r,
-                        0.,
-                        sign,
-                        0.,
-                    ];
-                }
+                bed.shape_path()?;
             }
             ROLLER => {
                 bed.length = positive(get("length"))?;
@@ -280,6 +284,26 @@ impl Bed {
         Some(bed)
     }
 
+    fn shape_path(&mut self) -> Option<()> {
+        let path = build_belt_path(&self.segments, self.height);
+        self.colliders = belt_colliders(&path, 0.01);
+        if self.colliders.is_empty() {
+            return None;
+        }
+        for (i, (station, sign)) in [(path.top_length, 1.), (0., -1.)].into_iter().enumerate() {
+            let p = sample_belt_path(&path, station);
+            let r = sign * path.height / 2.;
+            self.ends[i] = [
+                p.x + libm::cos(p.angle) * r,
+                p.y + libm::sin(p.angle) * r,
+                0.,
+                sign,
+                0.,
+            ];
+        }
+        Some(())
+    }
+
     fn straight_ends(&mut self) {
         for (i, sign) in [1., -1.].into_iter().enumerate() {
             let length = sign * self.length / 2.;
@@ -291,6 +315,16 @@ impl Bed {
                 0.,
             ];
         }
+    }
+
+    fn gaps(&mut self, rows: &[Value]) -> Option<()> {
+        for hole in rows {
+            let side = hole[2].as_f64()?;
+            if side.abs() == 1. {
+                self.openings[usize::from(side > 0.)].push([hole[0].as_f64()?, hole[1].as_f64()?]);
+            }
+        }
+        Some(())
     }
 
     fn openings(&mut self, ranges: &[Value]) -> Option<()> {
@@ -313,10 +347,16 @@ impl Bed {
     pub fn walls(&self, [x, y, z]: [f64; 3], yaw: f64) -> Vec<GuardWall> {
         match self.branch {
             Some(Branch::Curve(curve)) => return curve.walls(self, [x, y, z], yaw),
+            Some(Branch::Sweep) => return self.swept_walls([x, y, z], yaw),
+            Some(Branch::Spur(_)) if self.declared && !self.stock_guards => return self.drawn_walls([x, y, z], yaw),
             Some(Branch::Spur(spur)) => return spur.walls(self, [x, y, z], yaw),
             None => (),
         }
         if self.segments.is_empty() {
+            // A drawn straight keeps its guards out of the merged runs.
+            if self.declared {
+                return Vec::new();
+            }
             return self.roller_walls([x, y, z], yaw);
         }
         belt_guard_walls(
@@ -360,7 +400,13 @@ pub(super) fn recipe(
     beds: &std::collections::HashMap<&str, Bed>,
 ) -> Option<Value> {
     let mut row = source.clone();
-    if let Some(bed) = beds.get(part["id"].as_str()?) {
+    let found = beds.get(part["id"].as_str()?);
+    if found.is_none() && conveys(source) {
+        let mut alone = Bed::new(source, part)?;
+        alone.draw_solids(source, part)?;
+        return alone.contact_flat(&mut row).map(|()| row);
+    }
+    if let Some(bed) = found {
         row["ends"] = json!(bed.ends);
         if bed.authored {
             bed.apply_runs(&mut row)?;
@@ -369,6 +415,8 @@ pub(super) fn recipe(
         match bed.branch {
             Some(Branch::Curve(curve)) => curve.contact(bed, &mut row, part)?,
             Some(Branch::Spur(spur)) => spur.contact(bed, &mut row)?,
+            Some(Branch::Sweep) => bed.contact_sweep(&mut row, part)?,
+            None if bed.segments.is_empty() && bed.declared => bed.contact_flat(&mut row)?,
             None if bed.segments.is_empty() => bed.contact_roller(&mut row, part)?,
             None => bed.contact_belt(&mut row)?,
         }

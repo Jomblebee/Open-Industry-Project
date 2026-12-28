@@ -96,6 +96,16 @@ pub fn run() -> Result<(), String> {
     if msg["type"] == "review" {
         return review::serve(msg, rx);
     }
+    if msg["type"] == "rest" {
+        let mut rest = oip_world::Rest::default();
+        loop {
+            post(rest.command(&msg, crate::CATALOG)?)?;
+            let Ok(next) = rx.recv() else {
+                return Ok(());
+            };
+            msg = next;
+        }
+    }
     let mut compiled = false;
     if msg["type"] == "compile" {
         let result = serde_json::from_slice(crate::CATALOG)

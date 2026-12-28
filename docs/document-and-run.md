@@ -57,7 +57,7 @@ walking to operate the device.
 | When | What Use does | Kept until |
 |---|---|---|
 | Running | `ctx.used()` to the behavior | Stop |
-| Stopped (C in the editor, or E walking) | `ctx.used()` to a **live session** of the behavior (`IdleUseSession`, `controller.useSessions`): the device moves and stays the way a press leaves it | Reset, Play, an edit to that part, or the device coming back to its design |
+| Stopped (C in the editor, or E walking) | `ctx.used()` to a **live session** of the machine (`EngineUse` in restPoses.ts, `controller.useSessions`): the device moves and stays the way a press leaves it | Reset, Play, an edit to that part, or the device coming back to its design |
 
 When stopped, both keys operate the same session. A gate can stay open after a press and a timed
 device can complete its stroke. The Inspector shows **Operated by Use** (`state.usedIds`) and offers
@@ -96,4 +96,4 @@ address it by part id. Consumers that need only the design should use the docume
 - [verify-walk-session.mjs](../e2e/verify-walk-session.mjs) (curated): walking and the editor's C never fork;
   control: an Inspector edit does.
 - Unit: the "edit gate" and "placed boxes mid-run" blocks in `store.test.ts`; `authoredCargoView` in
-  `collab.test.ts`; `IdleUseSession` in `idlePose.test.ts`; the `useParam` report rule in `validatePart.test.ts`.
+  `collab.test.ts`; `EngineUse` in `restPoses.test.ts`; the `useParam` report rule in `validatePart.test.ts`.

@@ -22,8 +22,8 @@ pub(super) fn validate_gantry(geo: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn gantry(row: &mut Value, geo: &Value, p: &Value) -> Result<(), String> {
-    if !matches!(p["mode"].as_str(), Some("follow" | "waypoints")) {
+pub(in crate::project) fn gantry(row: &mut Value, geo: &Value, p: &Value) -> Result<(), String> {
+    if !matches!(p["mode"].as_str(), Some("follow" | "position" | "waypoints")) {
         return Err("Invalid gantry mode".into());
     }
     let mut axes = json!({});

@@ -285,7 +285,9 @@ impl Placement {
                 zone["sin"] = (s * self.c + c * self.s).into();
             }
         }
-        if let Some(rows) = row.get_mut("deckPlan").and_then(Value::as_array_mut) {
+        // A swept deck is worked out in place, like its facets.
+        let placed = row.as_object_mut()?.remove("placedDecks").is_some();
+        if !placed && let Some(rows) = row.get_mut("deckPlan").and_then(Value::as_array_mut) {
             for deck in rows {
                 match deck[0].as_u64()? {
                     2 | 3 => self.center(deck, 1, 2)?,

@@ -124,9 +124,11 @@ fn the_lane_planner_places_sized_cartons_and_declines_mixed_or_unsupported_loads
     let mut surfaces = Vec::new();
     contact.for_each_parcel(|id, points| surfaces.push((id, points.len())));
     assert_eq!(surfaces, [(1, 390)]);
-    for bad in [json!({"length":0}), json!({"unknown":1})] {
-        assert!(standalone(json!([belt, carton("x", [1., 1., 0.], bad)])).is_err());
-    }
+    let flat = carton("x", [1., 1., 0.], json!({"length":0}));
+    assert!(standalone(json!([belt, flat])).is_err());
+    // A setting the part no longer has is left out.
+    let retired = carton("x", [1., 1., 0.], json!({"retired":1}));
+    assert!(standalone(json!([belt, retired])).is_ok());
 }
 
 #[test]

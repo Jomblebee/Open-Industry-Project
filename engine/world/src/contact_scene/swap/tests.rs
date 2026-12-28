@@ -273,3 +273,216 @@ fn deleting_a_machine_lets_go_of_what_it_holds() {
         "{dropped:?}"
     );
 }
+
+/// Heights of the products placed under this id, from the bottom up.
+fn heights(run: &Run, id: &str) -> Vec<f64> {
+    let boxes = run.world.cargo.boxes.iter();
+    let mut heights: Vec<_> = boxes
+        .filter(|b| b.spec.part_id.as_deref() == Some(id))
+        .map(|b| f64::from(b.pose[1]))
+        .collect();
+    heights.sort_by(f64::total_cmp);
+    heights
+}
+
+fn load(id: &str, courses: u32, wrapped: bool) -> Value {
+    part(
+        "unit-load",
+        id,
+        [0., 0., 0.],
+        json!({"courses":courses,"caseHeight":0.3,"palletHeight":0.14,"wrapped":wrapped}),
+    )
+}
+
+#[test]
+fn a_load_can_be_added_restacked_and_deleted_during_a_run() {
+    let sample = part("box", "sample", [0., 0., 0.], json!({}));
+    let mut run = Run::new(json!([pusher(), load("load", 1, false), sample]));
+    run.update(json!([pusher()]));
+    assert_eq!(run.world.products(), 0);
+    run.seconds(0.5);
+    for (courses, wrapped) in [(2, false), (3, true)] {
+        run.update(json!([pusher(), load("load", courses, wrapped)]));
+        run.seconds(2.);
+        let at = heights(&run, "load");
+        let layer = (at.len() - 1) / courses as usize;
+        assert_eq!(at.len(), 1 + layer * courses as usize);
+        assert!((at[0] - 0.07).abs() < REST, "{at:?}");
+        let top = 0.14 + 0.3 * (f64::from(courses) - 0.5);
+        assert!((at[at.len() - 1] - top).abs() < 2. * REST, "{at:?}");
+        let joined = run.world.cargo.boxes.iter().filter(|b| b.anchor != 0);
+        assert_eq!(joined.count() > 0, wrapped);
+    }
+    run.update(json!([pusher()]));
+    assert_eq!(run.world.products(), 0);
+    run.seconds(0.5);
+}
+
+#[test]
+fn an_added_load_joins_the_products_filed_under_it() {
+    let mut pallet = part("pallet", "base", [0., 0.075, 0.], json!({}));
+    let mut carton = part("box", "case", [0., 0.4, 0.], json!({"height":0.5}));
+    let parts = json!([pusher(), pallet, carton]);
+    let (mut scene, _) = authored(json!([pusher(), pallet, carton, load("load", 1, true)]));
+    let (_, plan) = authored(parts.clone());
+    scene["parts"] = parts;
+    let mut run = Run::compiled(scene, plan);
+    run.seconds(1.);
+    pallet["parent"] = "load".into();
+    carton["parent"] = "load".into();
+    run.update(json!([pusher(), pallet, carton, load("load", 1, true)]));
+    run.world.step().unwrap();
+    run.seconds(0.1);
+    // The products under the load stand in for its own courses.
+    assert_eq!(run.world.products(), 2);
+    let anchor = run.world.cargo.boxes[0].anchor;
+    assert!(anchor != 0 && run.world.cargo.boxes[1].anchor == anchor);
+}
+
+fn project(parts: Value, packages: Value) -> Run {
+    let (mut scene, _) = authored(json!([
+        pusher(),
+        part("box", "sample", [0., 0., 0.], json!({}))
+    ]));
+    for pkg in packages.as_array().unwrap() {
+        let signature = crate::project::signature(pkg, false).unwrap();
+        let row = json!({"id":pkg["id"],"signature":signature});
+        scene["packages"].as_array_mut().unwrap().push(row);
+    }
+    scene["sources"] = packages;
+    scene["parts"] = parts;
+    let catalog = serde_json::from_slice(CATALOG).unwrap();
+    let request = json!({"scene":scene,"hz":HZ,"commands":[]});
+    let plan = crate::scene::compile_scene(catalog, &request).unwrap();
+    Run::compiled(scene, plan)
+}
+
+const SHELF: &str = "oip Shelf {
+    output ticks: dint = \"Ticks\";
+    state count: number = 0;
+    next count = count + 1;
+    write ticks = count;
+}";
+
+fn shelf(behavior: &str, height: f64) -> Value {
+    json!({"id":"test.shelf","name":"Shelf","format":1,"behavior":behavior,
+        "geometry":{"kind":"rig","links":[{"name":"base","offset":[0,height / 2.,0],
+            "shape":{"kind":"box","size":[1,height,1]}}],"joints":[]}})
+}
+
+fn ticks(run: &Run, row: usize) -> f64 {
+    run.world.parts[row].frame.tags["Ticks"].as_f64().unwrap()
+}
+
+#[test]
+fn a_saved_definition_replaces_its_machines_and_no_others() {
+    let at = |id: &str, kind: &str, x: f64| {
+        json!({"type":"part","id":id,"packageId":kind,
+        "position":[x,0,0],"rotationY":0,"params":{}})
+    };
+    let mut other = shelf(&SHELF.replace("\"Ticks\"", "\"Other\""), 0.5);
+    other["id"] = "test.other".into();
+    let mut parts = json!([
+        at("shelf", "test.shelf", 0.),
+        at("other", "test.other", 3.),
+        pusher(),
+        part("box", "a", [0., 0.76, 0.], json!({"height":0.4}))
+    ]);
+    let mut run = project(parts.clone(), json!([shelf(SHELF, 0.5), other]));
+    run.seconds(1.);
+    assert!((run.at("a")[1] - 0.7).abs() < REST);
+    let rest = |run: &Run| run.world.parts[1].frame.tags["Other"].as_f64().unwrap();
+    let before = rest(&run);
+
+    // A script alone that adds a setting. The rest of the definition comes from the scene.
+    let faster = SHELF
+        .replace("oip Shelf {", "oip Shelf {\n param step: number = 5;")
+        .replace("count + 1", "count + step");
+    run.apply(json!({"type":"reloadPackage","pkg":{"id":"test.shelf","behavior":faster}}));
+    run.seconds(1.);
+    assert_eq!(rest(&run), before + HZ as f64);
+    assert_eq!(ticks(&run, 0) % 5., 0.);
+    assert!((run.at("a")[1] - 0.7).abs() < REST);
+
+    // The new setting can be changed.
+    parts[0]["params"]["step"] = 7.into();
+    let row = parts[0].clone();
+    run.set(0, &row);
+    run.world.step().unwrap();
+    let count = ticks(&run, 0);
+    run.seconds(1.);
+    assert_eq!(ticks(&run, 0) - count, 7. * HZ as f64);
+
+    // A save that runs in place, then an edit that rebuilds the machine.
+    let quick = faster.replace("count + step", "count + 2 * step");
+    run.apply(json!({"type":"reloadPackage","pkg":{"id":"test.shelf","behavior":quick}}));
+    parts[0]["params"]["step"] = 3.into();
+    let row = parts[0].clone();
+    run.set(0, &row);
+    run.world.step().unwrap();
+    let count = ticks(&run, 0);
+    run.seconds(1.);
+    assert_eq!(ticks(&run, 0) - count, 6. * HZ as f64);
+
+    // A whole definition with a lower solid. The box follows it down.
+    run.apply(json!({"type":"reloadPackage","pkg":shelf(&quick, 0.3)}));
+    run.seconds(1.);
+    assert!((run.at("a")[1] - 0.5).abs() < REST, "{:?}", run.at("a"));
+    assert_eq!(rest(&run), before + 4. * HZ as f64 + 2.);
+
+    // A placement added later uses the saved definition.
+    let mut next = parts.as_array().unwrap().clone();
+    next.push(at("late", "test.shelf", 6.));
+    next.push(part("box", "b", [6., 0.6, 0.], json!({"height":0.4})));
+    run.update(next.into());
+    run.seconds(1.);
+    assert!((run.at("b")[1] - 0.5).abs() < REST, "{:?}", run.at("b"));
+}
+
+#[test]
+fn a_changed_magazine_keeps_its_stock_and_a_moved_one_lets_it_go() {
+    let step = 0.42;
+    let pkg = json!({"id":"test.magazine","name":"Magazine","format":1,
+        "behavior":"oip Magazine { param foot: number = 0.1; passive; }",
+        "geometry":{"kind":"rig","joints":[],"links":[
+            {"name":"foot","shape":{"kind":"box","size":[0.1,0.1,0.1],
+                "sizeParams":[{"axis":1,"param":"foot"}]},"offset":[3,0.5,0]},
+            {"name":"mag","shape":{"kind":"frame"},"offset":[0,1,0],
+                "grip":{"zone":{"size":[0.18,0.09,0.12]}},
+                "array":{"copies":3,"step":[0,step,0],"posable":true},
+                "magazine":{"part":"oip.box","out":"down","travel":0.44,"startsFull":true}}]}});
+    let mut machine = json!({"type":"part","id":"mag","packageId":"test.magazine",
+        "position":[0,0,0],"rotationY":0,"params":{}});
+    let mut run = project(json!([machine, pusher()]), json!([pkg]));
+    run.seconds(1.);
+    let stock = |run: &Run| -> Vec<[f64; 2]> {
+        let boxes = run.world.cargo.boxes.iter();
+        boxes
+            .map(|b| [f64::from(b.pose[0]), f64::from(b.pose[1])])
+            .collect()
+    };
+    assert_eq!(stock(&run).len(), 3);
+    machine["params"]["foot"] = 0.3.into();
+    run.set(0, &machine);
+    run.seconds(2.);
+    let kept = stock(&run);
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    for (i, at) in kept.iter().enumerate() {
+        let height = 1. + step * i as f64;
+        assert!(
+            at[0].abs() < 0.001 && (at[1] - height).abs() < 0.001,
+            "{kept:?}"
+        );
+    }
+    machine["position"][0] = 5.into();
+    run.set(0, &machine);
+    run.seconds(3.);
+    // Nothing is made again, and the lowest item lies on the floor.
+    let left = stock(&run);
+    assert_eq!(left.len(), 3, "{left:?}");
+    let low = left.iter().map(|at| at[1]).fold(f64::MAX, f64::min);
+    assert!(
+        low < 0.35 && left.iter().all(|at| at[0].abs() < 1.5),
+        "{left:?}"
+    );
+}

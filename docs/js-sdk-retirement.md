@@ -8,7 +8,7 @@ Support for `behavior.js` parts ends on **February 1, 2027** (`JS_PARTS_END` in 
 
 1. **Part validation and idle poses (`src/sim/legacyJsCompat.ts`)**:
    - OIP Script validation runs in `src/sim/validateOipPart.ts` and shared rig/manifest checks live in `src/sim/validatePartCore.ts`.
-   - OIP Script stopped-scene idle poses and live Use previews run in `src/sim/oipIdleRuntime.ts` directly against the Rust-backed component, servo, robot, and turntable kernels.
+   - The resting pose of a stopped OIP Script machine, and live Use of one, come from the Rust world (`engine/world/src/rest.rs`) in a worker of its own (`src/sim/restPoses.ts`, `rest.worker.ts`).
    - Legacy `behavior.js` validation and idle previews load lazily through `src/sim/legacyJsCompat.ts` -> `src/sim/legacyJsCompatImpl.ts` -> `src/sim/embeddedBehavior.ts`. Browser builds keep `embeddedBehavior.ts` and the legacy JS behavior runtime out of the first-frame bundle.
    - Editor async entry points (`projectData.ts`, `projectArchive.ts`, `partFile.ts`, `packageSource.ts`, `partShelf.ts`, `projectFolderSync.ts`, `projectFolderLink.ts`, `desktopProjectBridge.ts`, `projectFile.ts`, `machineFile.ts`, `partAuthoring.ts`, `partTools.ts`, `useSessions.ts`, `pilot.ts`, `controller.ts`) call `prepareLegacyJsCompat()` or `prepareFolderLegacyJs()` only when encountering a `behavior.js` part or opening the no-code joint panel.
 
@@ -53,7 +53,8 @@ The script worker still runs a module in the cases [listed there](controller-mod
 
 ## Remaining Pre-Retirement Work
 
-- **Layouts Rust cannot compile by itself**: a gantry with changed settings and some project part shapes need the page's setup step, which is built on `SimWorld`. An edit to such a line during a run moves to the script worker.
+- **Layouts Rust cannot compile by itself**: a magazine on a scaled rig, and a drawn part with both a flexible path and solids, need the page's setup step, which is
+  built on `SimWorld`. An edit to such a line during a run moves to the script worker. `scripts/native-settings.mjs` checks that every setting of a shipped part runs in Rust.
 - **Edits that still leave Rust during a run**: see [live edits](native-desktop.md#compatibility-and-live-edits). The script worker can go once these stay in Rust.
 - **Live rooms**: a room that already holds JavaScript catalog parts keeps them. They are not replaced in place: opening the project and sharing it again starts a room with today's parts. Say so in the retirement notice.
 - **Standalone CLI / SDK tooling**: `packages/part-sdk/`, `scripts/build-part-sdk.mjs`, and `part.js` bundling in `scripts/build-parts.mjs`.

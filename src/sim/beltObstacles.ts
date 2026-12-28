@@ -36,6 +36,7 @@ export function obstacles(out: Obstacles, part: SdkPart, pkg: PartPackage, param
     buildRigBodies<void, void>({
       bodyId() {},
       staticBox: box, kinematicBoxQuat: oriented, staticBoxQuat: oriented,
+      staticCylinderQuat: (radius, half, p, q, friction) => oriented(radius, half, radius, p, q, friction),
       kinematicCylinderQuat: (r, h, pos, q, grip) => oriented(r, h, r, pos, q, grip),
       registerConveyor() { throw Error('Expected a stationary fixture on ' + id) },
     }, geo, part.position, part.rotationY, scale, params, pkg.params)

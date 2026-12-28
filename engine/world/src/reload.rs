@@ -5,6 +5,7 @@ use oip_signals::devices::LogicImage;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 /// Compare declarations before the binder expands array ports into individual
 /// pins. The compiler sorts object keys and emits declaration order separately.
@@ -41,11 +42,11 @@ pub(crate) fn compile(source: &str) -> Result<(Value, Option<String>), String> {
     Ok((script, interface))
 }
 
-pub(crate) struct PackageEdit(String, Vec<(usize, LogicImage)>);
+pub(crate) struct PackageEdit(Arc<Value>, Vec<(usize, LogicImage)>);
 
 impl World {
     pub(crate) fn is_script_reloaded(&self, id: &str) -> bool {
-        self.reloaded_scripts.contains(id)
+        self.reloaded_scripts.contains_key(id)
     }
 
     pub(crate) fn script_parts(&self, id: &str) -> impl Iterator<Item = &str> {
@@ -69,6 +70,12 @@ impl World {
 
     pub(crate) fn prepare_package(&self, pkg: &Value) -> Result<Option<PackageEdit>, String> {
         let id = pkg["id"].as_str().ok_or("Missing package ID")?;
+        let source = pkg["behavior"].as_str().ok_or("Missing OIP source")?;
+        if !oip_project::is_oip_script(source) {
+            return Ok(None);
+        }
+        // A save that does not compile leaves every kind of part running.
+        let (script, interface) = compile(source)?;
         let Some(rows) = self.components.scripts.get(id) else {
             return Ok(None);
         };
@@ -80,11 +87,7 @@ impl World {
         {
             return Ok(None);
         }
-        let source = pkg["behavior"].as_str().ok_or("Missing OIP source")?;
-        if !oip_project::is_oip_script(source) {
-            return Ok(None);
-        }
-        let (script, Some(interface)) = compile(source)? else {
+        let Some(interface) = interface else {
             return Ok(None);
         };
         let words = |key: &str| {
@@ -108,14 +111,16 @@ impl World {
             edits.push((row, edit));
         }
 
-        Ok(Some(PackageEdit(id.to_owned(), edits)))
+        Ok(Some(PackageEdit(Arc::new(pkg.clone()), edits)))
     }
 
     pub(crate) fn install_package(&mut self, edit: PackageEdit) -> Result<(), String> {
         // The pending PLC release sees the last completed image. A second
         // command at this boundary cannot release the controller twice.
         self.settle_scans()?;
-        self.reloaded_scripts.insert(edit.0);
+        if let Some(id) = edit.0["id"].as_str() {
+            self.reloaded_scripts.insert(id.to_owned(), edit.0.clone());
+        }
         for (row, edit) in edit.1 {
             let Behavior::Device(device) = &mut self.parts[row].behavior else {
                 unreachable!()

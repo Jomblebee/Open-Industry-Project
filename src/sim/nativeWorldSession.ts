@@ -497,14 +497,14 @@ export class NativeWorldSession {
       if (this.hostRequested) return this.transfer(message)
     }
     if (message.type === 'adopt') this.edits?.adopt(message.partId)
-    if (message.type === 'reloadPackage' && !('format' in message.pkg) && isOipScript(message.pkg.behavior)) {
-      // Rust checks the compiled layout and queues incompatible edits for handoff.
+    if (message.type === 'reloadPackage' && isOipScript(message.pkg.behavior)) {
+      // Rust rebuilds the machines that changed, and asks for the other host when it cannot.
       this.layout++
       return this.io.world(message)
     }
     if ((message.type === 'update' || message.type === 'updatePatch') && this.capabilities?.editable) {
-      if (message.type === 'update' && message.syncPackages) return this.transfer(message)
       this.layout++
+      if (message.type === 'update' && message.syncPackages) return this.io.world(message)
       const packages = message.type === 'update' ? message.scene.packages : message.packages
       // Ordinary edits can carry stale library snapshots. Like updateScene,
       // register only previously unseen IDs.

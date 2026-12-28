@@ -1,16 +1,15 @@
-// Static idle actuation preview: the stopped-sim twin of the running frame's per-tick joint output.
-//
-// OIP Script parts settle and run live stopped-Use sessions through oipIdleRuntime (pure Rust-backed
-// components and controllers, without embeddedBehavior). Legacy behavior.js parts route through
-// legacyJsCompat so the JS behavior runtime stays out of the editor's eager bundle.
+// The pose a stopped machine holds, and the live session of one a person operates. The engine works these out for
+// OIP Script parts (restPoses.ts). Legacy behavior.js parts settle here, through legacyJsCompat, so the JS
+// behavior runtime stays out of the editor's eager bundle.
 
-import { isOipScript } from '../core/parts/oipSource'
-import { compilePartScript } from '../core/parts/partScript'
+import { flexHinges } from '../core/conveyor/flexPath'
+import { oipController } from '../core/parts/oipCompiler'
+import { uncachedOipScript } from '../core/parts/oipBackend'
+import { compilePartScript, instantiatePartScript, resolvePartParams } from '../core/parts/partScript'
 import type { ParamValue } from '../core/parts/partApi'
 import { jointRestValue } from '../core/parts/partGeometry'
 import type { InstancePose, SubPose } from '../core/rig/rigPose'
 import { getLegacyJsCompat, type IdleBehaviorInstance } from './legacyJsCompat'
-import { createOipIdleInstance } from './oipIdleRuntime'
 
 /** A settled device pose to apply to a rig at rest: `joints` in the sim's units (rad / m), `subPoses` the
  *  free-form link overrides, `lamps` the emissive states (a maintained button's lit cap) - the joint/subPose/
@@ -22,9 +21,27 @@ export interface IdlePose {
   lamps?: Record<string, boolean>
 }
 
-// A cached script can pose its joints and lamps before the compiler is loaded.
-function canPose(source: string): boolean {
-  return !isOipScript(source) || !!compilePartScript(source).hasIdlePose
+/** A stopped machine a person operates. `advance` is true when the pose changed. */
+export interface UseSession {
+  readonly pose: IdlePose
+  press(link?: string): void
+  advance(dt: number): boolean
+  /** back where its design puts it, and quiet */
+  readonly atRest: boolean
+  dispose(): void
+}
+
+/** False for a script with no joint, moving piece or lamp to pose. One that is not compiled yet may have some. */
+export function mayPose(source: string): boolean {
+  return uncachedOipScript(source) || !!compilePartScript(source).hasIdlePose
+}
+
+/** The joints of a flex conveyor follow from its shape alone, so a bed can be bent in the frame that draws it. */
+export function flexPose(source: string, params: Record<string, ParamValue>): IdlePose | null {
+  if (uncachedOipScript(source)) return null
+  const def = instantiatePartScript(source).def
+  if (!def || oipController(def)?.kind !== 'flex') return null
+  return { joints: flexHinges(resolvePartParams(def.params, params).points as number[][]), subPoses: {} }
 }
 
 function createIdleInstance(
@@ -33,9 +50,7 @@ function createIdleInstance(
   jointsJson?: string,
   arraysJson?: string,
 ): IdleBehaviorInstance | null {
-  const paramsJson = JSON.stringify(params ?? {})
-  if (isOipScript(source)) return createOipIdleInstance(source, paramsJson, jointsJson, arraysJson)
-  return getLegacyJsCompat()?.createIdleInstance(source, paramsJson, jointsJson, arraysJson) ?? null
+  return getLegacyJsCompat()?.createIdleInstance(source, JSON.stringify(params ?? {}), jointsJson, arraysJson) ?? null
 }
 
 const DT = 1 / 60
@@ -128,9 +143,8 @@ function settleTo(inst: IdleBehaviorInstance, prePulses: number, zones?: Record<
   return { joints: { ...last }, subPoses: lastSub, ...(Object.keys(lastLamps).length > 0 ? { lamps: { ...lastLamps } } : {}) }
 }
 
-/** Settle a part's behavior to the static pose it holds for `params` under neutral input. */
+/** Settle a legacy JavaScript part's behavior to the static pose it holds for `params` under neutral input. */
 export function settleIdlePose(source: string, params: Record<string, ParamValue>, usePulses = 0, zones?: Record<string, number>, jointsJson?: string, arraysJson?: string): IdlePose | null {
-  if (!canPose(source)) return null
   const inst = createIdleInstance(source, params, jointsJson, arraysJson)
   if (!inst) return null
   try {
@@ -194,8 +208,8 @@ export function idleKey(behavior: string, params: Record<string, ParamValue>, zo
   return `${behavior} ${JSON.stringify(params)} ${zones ? JSON.stringify(zones) : ''}`
 }
 
-/** A stopped-scene Use, live: opens a throwaway instance at its authored pose and steps it per frame. */
-export class IdleUseSession {
+/** A stopped-scene Use of a legacy JavaScript part, live: opens a throwaway instance at its authored pose and steps it per frame. */
+export class IdleUseSession implements UseSession {
   pose: IdlePose
   private readonly rest: IdlePose
   private acc = 0
@@ -213,8 +227,7 @@ export class IdleUseSession {
   }
 
   static open(source: string, params: Record<string, ParamValue>, zones?: Record<string, number>, jointsJson?: string, arraysJson?: string): IdleUseSession | null {
-    if (!canPose(source)) return null
-    const inst = createIdleInstance(source, params, jointsJson, arraysJson)
+      const inst = createIdleInstance(source, params, jointsJson, arraysJson)
     if (!inst) return null
     const start = settleTo(inst, 0, zones)
     if (!start) {

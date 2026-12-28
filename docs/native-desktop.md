@@ -550,8 +550,12 @@ agree, and starts fresh where they do not. A machine that is rebuilt or deleted 
 Compiling the layout pauses the run for a moment on a large line, so a drag is sent as a preview. The world
 applies a preview it can take in place and skips the rest, and the release sends everything the drag changed.
 
-The script host is still needed to add or remove a stacked load, to change a part with a stocked magazine, to edit a line that Rust cannot compile by
-itself, to change a part whose script was reloaded in this run, and for package replacements.
+A stacked load, a machine with a stocked magazine, a saved script that adds a setting and a replaced part definition
+are swaps too. A machine whose script changed starts again when its memory no longer fits, and the rest of the line
+carries on. A stocked machine that changes in place keeps its stock. One that is moved lets the stock go, and it falls.
+
+The script host is still needed when an edit brings in a JavaScript part, or a layout that Rust cannot compile by
+itself.
 When an operation requires that host during a Rust run, the proxy pauses
 at a step boundary and sends the ordered inputs to the shared worker.
 The worker restores breakpoint settings at their original steps and samples

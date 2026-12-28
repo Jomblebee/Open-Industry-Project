@@ -4,7 +4,7 @@ use crate::{
     Components, Part, Tags, World, breakpoints, bridge, bus, cargo::Cargo, guided, layout::Contact,
     plc::GroupSnapshot, sensors::Grid,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const PARTIAL: &str = "A controller module's state cannot be shown to copy whole";
 
@@ -22,7 +22,7 @@ pub struct WorldSnapshot {
     grid: Grid,
     components: Components,
     parts: Vec<Part>,
-    reloaded_scripts: HashSet<String>,
+    reloaded_scripts: HashMap<String, std::sync::Arc<serde_json::Value>>,
     parents: HashMap<String, String>,
     facets: Vec<[f64; 16]>,
     hz: u32,

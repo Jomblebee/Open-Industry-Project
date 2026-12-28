@@ -69,7 +69,8 @@ fn configure(
     let p = &part["params"];
     let mut bind_drive = false;
     for (key, value) in p.as_object()? {
-        if recipe["defaults"].get(key) == Some(value) {
+        let default = recipe["defaults"].get(key);
+        if default.is_none() || default == Some(value) {
             continue;
         }
         match (kind, key.as_str()) {

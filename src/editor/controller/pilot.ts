@@ -8,17 +8,13 @@ import type { BoxFrame } from '../../core/frame'
 import { commsOn } from '../../core/conveyor/conveyorDirection'
 import { buildAuthoredCargoFrame, isCargoPart } from '../../core/frame'
 import { authoredZoneCounts } from '../../core/zoneCounts'
-import type { ParamValue } from '../../core/parts/partApi'
 import { pilotUsable } from '../../core/scene/scene'
 import { flexPathOf, flexPull, toWorldXZ, withFlexPose } from '../../core/parts/partGeometry'
 import type { FlexGrip } from '../../core/parts/partGeometry'
 import { isOipScript } from '../../core/parts/oipSource'
 import { getPackage } from '../../core/parts/partRegistry'
-import { rigJointsJson } from '../../core/parts/partPackage'
-import { posableArraysJson } from '../../core/rig/rigPose'
 import type { PartInstance, SdkPart } from '../../core/types'
 import type { BoxPick } from '../../render/api'
-import { IdleUseSession, idleKey } from '../../sim/idlePose'
 import { legacyJsCompatReady, prepareLegacyJsCompat } from '../../sim/legacyJsCompat'
 import type { EditorController } from '../controller'
 import { toggleCargoPin } from './drag'
@@ -186,7 +182,7 @@ export function useSelection(p: PilotState, ec: EditorController): void {
 
 /**
  * A stopped-scene Use on one part, from the editor's C or the walking character's E - one model for both. The
- * press goes to the device's live session (controller/useSessions.ts UseSessions, sim/idlePose IdleUseSession): opened on
+ * press goes to the device's live session (controller/useSessions.ts UseSessions, sim/idlePose UseSession): opened on
  * the first press at the state the design gives it, then stepped each frame, so the device moves and stays the way
  * a press leaves it, and a second press does what a second press does. Session state, never the document.
  * Not for a part that is not an interactive custom part, or for a posable manipulator (those own their idle pose
@@ -206,8 +202,7 @@ function idleUsePart(ec: PilotDeps, partId: string, link?: string): void {
     return
   }
   const zones = pkg.holds && pkg.geometry.kind === 'rig' ? authoredZoneCounts(part as SdkPart, pkg, buildAuthoredCargoFrame(ec.editTargetViewScene(s).parts)) : undefined
-  const params = ((part as SdkPart).params ?? {}) as Record<string, ParamValue>
-  ec.pressIdle(partId, idleKey(pkg.behavior, params, zones), () => IdleUseSession.open(pkg.behavior, params, zones, rigJointsJson(pkg.geometry), posableArraysJson(pkg.geometry)), link)
+  ec.pressIdle(part as SdkPart, pkg, zones, link)
 }
 
 /** walking speed with a box in the hands, m/s: an ordinary walk */

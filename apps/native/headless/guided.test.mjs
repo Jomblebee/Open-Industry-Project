@@ -162,8 +162,9 @@ test('native conveyor placement and parameter edits agree with the browser solve
         for (let s = 0; s < msg.hz * 2; s++) engine.step()
         worker.send({ type: 'step', steps: msg.hz * 2, seq: 1 })
         await worker.receive('stepped')
-        // A library refresh replaces part definitions, which needs the other host.
-        worker.send({ type: 'update', scene: project.scene, syncPackages: true, nativeSignatures: msg.scene.packages })
+        // A definition that becomes JavaScript needs the other host.
+        const pkg = { id: 'oip.diffuse-sensor', behavior: 'definePart({ step() {} })', geometry: { kind: 'rig', links: [], joints: [] } }
+        worker.send({ type: 'reloadPackage', pkg })
         await worker.receive('requiresHost')
         worker.send({ type: 'handoff', seq: 2 })
         const reply = await worker.receive('runLog')
@@ -176,7 +177,7 @@ test('native conveyor placement and parameter edits agree with the browser solve
     }
 
     for (const edit of [
-      scene => { scene.parts.find(p => p.id === 'belt').params.unknownParam = true },
+      scene => { scene.parts.find(p => p.id === 'belt').params.speed = 'fast' },
       scene => { scene.packages.find(p => p.id === 'oip.diffuse-sensor').signature += 'edited' },
     ]) {
       const msg = request(structuredClone(jam))

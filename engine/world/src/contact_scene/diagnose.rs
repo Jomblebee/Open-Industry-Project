@@ -95,7 +95,6 @@ fn placement_error(row: &Value, part: &Value) -> String {
                     && kind != "passive"
                 {
                     let problem = match row["defaults"].get(key) {
-                        None => "is unknown. Check the parameter name",
                         Some(Value::Number(_)) if !value.is_number() => "requires a number",
                         Some(Value::Bool(_)) if !value.is_boolean() => "requires a boolean",
                         Some(Value::String(_)) if !value.is_string() => "requires a string",
@@ -157,11 +156,7 @@ mod tests {
         for (params, reason) in [
             (json!({"rpm":"fast"}), "rpm requires a number"),
             (json!({"autoWrap":1}), "autoWrap requires a boolean"),
-            (json!({"rmp":30}), "rmp is unknown"),
-            (
-                json!({"standHeight":2}),
-                "standHeight cannot use this linked override",
-            ),
+            (json!({"standHeight":"tall"}), "standHeight requires a number"),
         ] {
             project["scene"]["parts"][0]["params"] = params;
             let error = compile(&project).unwrap_err();

@@ -89,6 +89,7 @@ describe('buildRigBodies', () => {
         kinematicCylinderQuat: (r, hh) => body(`cylinder ${r} ${hh}`),
         staticBox: () => body('staticBox'),
         staticBoxQuat: () => body('staticBox'),
+        staticCylinderQuat: () => body('staticBox'),
         registerConveyor: () => {},
       },
     }

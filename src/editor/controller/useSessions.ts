@@ -6,36 +6,43 @@ import type { BoxFrame } from '../../core/frame'
 import { memoizeAuthoredCargoFrame } from '../../core/frame'
 import { memoizeAuthoredZoneCounts } from '../../core/zoneCounts'
 import { getPackage } from '../../core/parts/partRegistry'
-import { prepareScriptCompiler, scriptCompilerReady, uncachedOipScript } from '../../core/parts/oipBackend'
 import { isOipScript } from '../../core/parts/oipSource'
-import { rigJointsJson } from '../../core/parts/partPackage'
+import { isCargoPackage, rigJointsJson, type PartPackage } from '../../core/parts/partPackage'
 import { posableArraysJson } from '../../core/rig/rigPose'
-import type { PartPackage } from '../../core/parts/partPackage'
-import type { IdlePose } from '../../sim/idlePose'
-import { IdleUseSession, idleKey, settleIdlePose, withJointRests } from '../../sim/idlePose'
+import type { IdlePose, UseSession } from '../../sim/idlePose'
+import { flexPose, idleKey, IdleUseSession, mayPose, settleIdlePose, withJointRests } from '../../sim/idlePose'
+import { EngineUse, RestPoses } from '../../sim/restPoses'
 import { legacyJsCompatReady, prepareLegacyJsCompat } from '../../sim/legacyJsCompat'
-import type { SdkPart, SceneJSON } from '../../core/types'
+import type { PartInstance, SdkPart, SceneJSON } from '../../core/types'
 import type { EditorStore } from '../store/store'
 import type { EditorController } from '../controller'
 
-/** How long one pass may settle rigs before it leaves the rest to the next. A room of 7,000 rigs takes seconds, and
- *  the page has to answer the person in between. */
+/** How long one pass may settle legacy JavaScript rigs before it leaves the rest to the next, so the page can answer
+ *  the person in between. The engine settles the others in a worker. */
 const SETTLE_BUDGET_MS = 12
+/** a product further than this from a machine is not in its magazine, metres */
+const HOLD_REACH = 5
+
+export type UsePart = SdkPart
+export type UsePackage = PartPackage
 
 /** The devices a stopped-scene Use is operating, and the idle actuation preview's memo. */
 export class UseSessions {
-  pendingCompiler?: Promise<void>
+  readonly engine = new RestPoses()
+  private asked = new WeakMap<PartPackage, Map<string, Promise<IdlePose | null>>>()
+  // the pose each rig was last given. An edited rig is rebuilt at rest, so it takes this one until the engine answers
+  readonly shown = new Map<string, IdlePose>()
   pendingLegacy?: Promise<void>
   // the next pass, while rigs are still waiting for their first pose (SETTLE_BUDGET_MS)
   nextPass?: ReturnType<typeof setTimeout>
   // Devices a stopped-scene Use is operating (C in the editor, E walking - one model, pilot.ts idleUsePart): each
-  // a live instance of the device's behavior (sim/idlePose IdleUseSession) that takes the presses and is stepped
+  // a live instance of the device (sim/idlePose UseSession) that takes the presses and is stepped
   // every frame while it moves, so a press leaves the device where a press leaves it. `key` is the (behavior +
   // params + held cargo) it was opened on: a change to it means the design changed under it, and the design wins.
   // Session state, never the document: dropped when the device is back at its authored state, on Play, on Reset
   // (the Inspector), or when its params change. It owns the rig's idle pose while it lives (refreshIdlePoses skips
   // it). Mirrored to the store as `usedIds` for the Inspector.
-  readonly sessions = new Map<string, { session: IdleUseSession; key: string }>()
+  readonly sessions = new Map<string, { session: UseSession; key: string }>()
   // the `usedIds` array this controller last published, so a change it did not make (loadScene clearing it) reads
   // as "drop the sessions it no longer lists"
   publishedUsedIds: readonly string[] = []
@@ -56,11 +63,31 @@ export class UseSessions {
   readonly jogged = new Set<string>()
   // the `joggedIds` array last published, so a change this did not make (loadScene clearing it) reads as a drop
   publishedJoggedIds: readonly string[] = []
+
+  /** The engine's pose for a part. Placements alike in settings, holding nothing, share one answer. */
+  ask(part: SdkPart, pkg: PartPackage, near: SdkPart[], first: boolean): Promise<IdlePose | null> {
+    if (near.length) return this.engine.pose({ part, near }, first)
+    let poses = this.asked.get(pkg)
+    if (!poses) this.asked.set(pkg, poses = new Map())
+    const key = JSON.stringify(part.params ?? {})
+    let pose = poses.get(key)
+    if (!pose) {
+      // A slider passes through many values.
+      if (poses.size > 5000) poses.clear()
+      poses.set(key, pose = this.engine.pose({ part }, first))
+    }
+    return pose
+  }
+
+  dispose(): void {
+    clearTimeout(this.nextPass)
+    this.engine.close()
+  }
 }
 
 /** A part's idle key, with the pose it settled to. `pose` is absent until the part has settled. Settling runs the
  *  part's script, so when a package arrives the rigs it does not concern are given this pose again. */
-interface IdleEntry { pkg: PartPackage; zones: string; key: string; pose?: IdlePose | null }
+interface IdleEntry { pkg: PartPackage; zones: string; key: string; pose?: IdlePose | null; asked?: boolean }
 
 /** what the idle preview and the sessions read and write: the run flag + `usedIds` mirror, the rigs, the shown scene */
 export type UseSessionDeps = Pick<EditorController, 'store' | 'view' | 'editTargetViewScene'>
@@ -73,6 +100,41 @@ function idleEntryOf(u: UseSessions, part: SdkPart, pkg: PartPackage, zones: Rec
   const entry: IdleEntry = { pkg, zones: z, key: idleKey(pkg.behavior, part.params ?? {}, zones) }
   u.idleKeys.set(part, entry)
   return entry
+}
+
+/** The products a storing part may hold, for the engine to place in it. */
+function productsNear(part: SdkPart, zones: Record<string, number> | undefined, parts: readonly PartInstance[]): SdkPart[] {
+  if (!zones || !Object.values(zones).some(n => n > 0)) return []
+  return parts.filter((p): p is SdkPart => {
+    if (p.type !== 'part' || p.id === part.id) return false
+    const pkg = getPackage((p as SdkPart).packageId)
+    return !!pkg && isCargoPackage(pkg) &&
+      Math.hypot(p.position[0] - part.position[0], p.position[2] - part.position[2]) < HOLD_REACH
+  })
+}
+
+const AT_REST: IdlePose = { joints: {}, subPoses: {} }
+
+function show(u: UseSessions, ec: UseSessionDeps, id: string, pose: IdlePose): void {
+  u.shown.set(id, pose)
+  ec.view.applyIdlePose(id, pose)
+}
+
+/** Ask the engine for a rig's pose. Until it answers, the rig stands as it last did, or at its declared rests. */
+function askEngine(u: UseSessions, ec: UseSessionDeps, part: SdkPart, pkg: PartPackage, entry: IdleEntry, near: SdkPart[]): void {
+  const joints = pkg.geometry.kind === 'rig' ? pkg.geometry.joints : []
+  const rests = (pose: IdlePose | null) => withJointRests(pose, joints, part.params ?? {})
+  const before = u.shown.get(part.id)
+  const until = before ?? rests(null)
+  if (until) ec.view.applyIdlePose(part.id, until)
+  if (entry.asked) return
+  entry.asked = true
+  void u.ask(part, pkg, near, !!before).then(settled => {
+    const pose = entry.pose = rests(settled)
+    if (ec.store.getState().running || u.sessions.has(part.id) || u.idlePoseKeys.get(part.id) !== entry.key) return
+    if (pose) show(u, ec, part.id, pose)
+    else if (before) show(u, ec, part.id, AT_REST)
+  }).catch(error => console.warn('Could not show a resting pose', error))
 }
 
 export function refreshIdlePoses(u: UseSessions, ec: UseSessionDeps, scene: SceneJSON): void {
@@ -117,25 +179,20 @@ export function refreshIdlePoses(u: UseSessions, ec: UseSessionDeps, scene: Scen
       waiting = true
       continue
     }
-    // A restored rig can need a joint or lamp preview before the compiler is loaded.
-    if (!scriptCompilerReady() && uncachedOipScript(pkg.behavior) &&
-        (pkg.geometry.joints.length || pkg.geometry.links.some(link => link.lamps?.length))) {
-      if (!u.pendingCompiler) {
-        const pending = u.pendingCompiler = prepareScriptCompiler()
-        void pending.then(() => {
-          if (u.pendingCompiler !== pending) return
-          u.pendingCompiler = undefined
-          refreshIdlePoses(u, ec, ec.editTargetViewScene(ec.store.getState()))
-        }, error => {
-          if (u.pendingCompiler !== pending) return
-          u.pendingCompiler = undefined
-          console.warn('Could not load OIP Script for the idle pose', error)
-        })
+    if (isOipScript(pkg.behavior)) {
+      u.idlePoseKeys.set(part.id, key)
+      const params = (part as SdkPart).params ?? {}
+      if (entry.pose === undefined) {
+        if (!mayPose(pkg.behavior)) entry.pose = withJointRests(null, pkg.geometry.joints, params)
+        else entry.pose = flexPose(pkg.behavior, params) ?? undefined
       }
+      if (entry.pose) show(u, ec, part.id, entry.pose)
+      else if (entry.pose === null) u.shown.delete(part.id) // nothing to pose, and the rebuilt rig is at rest
+      else if (entry.pose === undefined) askEngine(u, ec, part as SdkPart, pkg, entry, productsNear(part as SdkPart, zones, scene.parts))
       continue
     }
     // A restored legacy behavior.js rig loads the JS compatibility runtime on demand.
-    if (!legacyJsCompatReady() && !isOipScript(pkg.behavior)) {
+    if (!legacyJsCompatReady()) {
       if (!u.pendingLegacy) {
         const pending = u.pendingLegacy = prepareLegacyJsCompat().then(() => {})
         void pending.then(() => {
@@ -156,13 +213,13 @@ export function refreshIdlePoses(u: UseSessions, ec: UseSessionDeps, scene: Scen
       const from = performance.now()
       const params = (part as SdkPart).params ?? {}
       pose = withJointRests(settleIdlePose(pkg.behavior, params, 0, zones, rigJointsJson(pkg.geometry), posableArraysJson(pkg.geometry)), pkg.geometry.joints, params)
-      // without the compiler the script did not run, so this is not the part's pose
-      if (scriptCompilerReady() || !uncachedOipScript(pkg.behavior)) entry.pose = pose
+      entry.pose = pose
       spent += performance.now() - from
     }
     if (pose) ec.view.applyIdlePose(part.id, pose) // null (nothing to actuate) → the rig stays at rest
   }
   for (const id of [...u.idlePoseKeys.keys()]) if (!live.has(id)) u.idlePoseKeys.delete(id)
+  for (const id of [...u.shown.keys()]) if (!live.has(id)) u.shown.delete(id)
   for (const id of [...u.sessions.keys()]) {
     if (live.has(id)) continue
     dropUseSession(u, id)
@@ -172,15 +229,20 @@ export function refreshIdlePoses(u: UseSessions, ec: UseSessionDeps, scene: Scen
   if (waiting) u.nextPass = setTimeout(() => refreshIdlePoses(u, ec, ec.editTargetViewScene(ec.store.getState())))
 }
 
-export function pressIdle(u: UseSessions, ec: UseSessionDeps, partId: string, key: string, open: () => IdleUseSession | null, link?: string): void {
-  const existing = u.sessions.get(partId)
-  if (existing && existing.key !== key) dropUseSession(u, partId)
-  let entry = u.sessions.get(partId)
+export function pressIdle(u: UseSessions, ec: UseSessionDeps, part: SdkPart, pkg: PartPackage, zones: Record<string, number> | undefined, link?: string): void {
+  if (pkg.geometry.kind !== 'rig') return
+  const params = part.params ?? {}
+  const key = idleKey(pkg.behavior, params, zones)
+  const existing = u.sessions.get(part.id)
+  if (existing && existing.key !== key) dropUseSession(u, part.id)
+  let entry = u.sessions.get(part.id)
   if (!entry) {
-    const session = open()
+    const session = isOipScript(pkg.behavior)
+      ? new EngineUse(u.engine, { part, near: productsNear(part, zones, ec.editTargetViewScene(ec.store.getState()).parts) }, u.shown.get(part.id) ?? AT_REST)
+      : IdleUseSession.open(pkg.behavior, params, zones, rigJointsJson(pkg.geometry), posableArraysJson(pkg.geometry))
     if (!session) return
     entry = { session, key }
-    u.sessions.set(partId, entry)
+    u.sessions.set(part.id, entry)
     syncUsedIds(u, ec.store)
   }
   entry.session.press(link)

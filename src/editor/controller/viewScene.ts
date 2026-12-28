@@ -5,10 +5,9 @@
 
 import { ancestorIds, subtreeIds } from '../../core/scene/hierarchy'
 import { getPackage } from '../../core/parts/partRegistry'
-import { definitionsUsedBy, isCargoPackage, rigJointsJson } from '../../core/parts/partPackage'
+import { definitionsUsedBy, isCargoPackage } from '../../core/parts/partPackage'
 import type { PartPackage } from '../../core/parts/partPackage'
-import { posableArraysJson } from '../../core/rig/rigPose'
-import { settleIdlePose, withJointRests } from '../../sim/idlePose'
+import { flexPose } from '../../sim/idlePose'
 import { withFlexPose } from '../../core/parts/partGeometry'
 import type { FlexPose } from '../../core/parts/partGeometry'
 import type { SdkPart, PartInstance, SceneJSON } from '../../core/types'
@@ -77,7 +76,7 @@ export function withWalkDoors(w: WalkOverlays, scene: SceneJSON, walkDoors: Edit
  * it, and have the view ignore the sim's joint frames for it (setHandPosed). The shape changes every frame but the
  * sim is re-handed it only a few times a second (pushWalkFlexToSim), so its frames describe an older bed. Applied
  * to the one just rebuilt they would draw it stretched straight and then bent, a visible lurch each time.
- * The joints are the behavior's own settled pose for the shape (settleIdlePose, as the stopped preview does), so
+ * The joints follow from the shape alone (flexPose, as in the stopped preview), so
  * they are what the sim arrives at too. Stopped, refreshIdlePoses poses it and nothing is hand-posed.
  */
 export function poseWalkedFlexes(view: IRenderView, s: EditorState, scene: SceneJSON): void {
@@ -87,8 +86,7 @@ export function poseWalkedFlexes(view: IRenderView, s: EditorState, scene: Scene
     const part = scene.parts.find((p) => p.id === id)
     const pkg = part?.type === 'part' ? getPackage((part as SdkPart).packageId) : undefined
     if (!part || !pkg || pkg.geometry.kind !== 'rig') continue
-    const params = (part as SdkPart).params ?? {}
-    const pose = withJointRests(settleIdlePose(pkg.behavior, params, 0, undefined, rigJointsJson(pkg.geometry), posableArraysJson(pkg.geometry)), pkg.geometry.joints, params)
+    const pose = flexPose(pkg.behavior, (part as SdkPart).params ?? {})
     if (pose) view.applyIdlePose(id, pose)
   }
 }

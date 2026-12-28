@@ -1,4 +1,4 @@
-//! Straight project conveyors declare their faces and rail links. The
+//! Project conveyors built from links declare their bed and rail links. The
 //! junction solver shares their endpoints with the stock geometry, while
 //! the authored rig retains ownership of each resulting collider.
 use super::{Bed, Value, json, positive};
@@ -18,18 +18,33 @@ pub(super) fn jointed(recipe: &Value) -> bool {
         && recipe["machine"] != true
 }
 
-pub(super) fn straight(recipe: &Value) -> bool {
-    recipe["declaration"].is_object()
-        && recipe["conveyor"]["bed"] == "straight"
-        && recipe["geometry"]["kind"] == "rig"
-        && !jointed(recipe)
-        && ["x", "z"]
+pub(super) fn bedded(recipe: &Value) -> bool {
+    if !recipe["declaration"].is_object()
+        || recipe["geometry"]["kind"] != "rig"
+        || jointed(recipe)
+    {
+        return false;
+    }
+    let schema = &recipe["declaration"]["params"];
+    let handled = |kind: &str| {
+        schema
+            .as_object()
+            .is_some_and(|params| params.values().any(|spec| spec["handle"]["kind"] == kind))
+    };
+    match recipe["conveyor"]["bed"].as_str() {
+        Some("straight" | "spur") => ["x", "z"]
             .iter()
-            .all(|axis| face_key(&recipe["declaration"]["params"], axis).is_some())
+            .all(|axis| face_key(schema, axis).is_some()),
+        Some(kind @ ("path" | "arc" | "sweep")) => handled(kind),
+        _ => false,
+    }
 }
 
 impl Bed {
     pub(super) fn authored(recipe: &Value, part: &Value) -> Option<Self> {
+        if recipe["conveyor"]["bed"] != "straight" {
+            return Self::linked(recipe, part);
+        }
         let schema = &recipe["declaration"]["params"];
         let params = crate::project::oip::resolve(recipe, schema, part).ok()?;
         let face = |axis: &str, fallback: &str| {
@@ -56,6 +71,17 @@ impl Bed {
         if let Some(ranges) = params["guardOpenings"].as_array() {
             bed.openings(ranges)?;
         }
+        Some(bed)
+    }
+
+    /// A bent or splayed bed meets its neighbours like a drawn one. Its solids stay the links.
+    fn linked(recipe: &Value, part: &Value) -> Option<Self> {
+        let mut bed = Self::shaped(recipe, part, &recipe["geometry"]["bounds"])?;
+        let schema = &recipe["declaration"]["params"];
+        let params = crate::project::oip::resolve(recipe, schema, part).ok()?;
+        bed.placed = crate::project::rig::side_walls(&recipe["geometry"], &params, part)?.1;
+        bed.authored = true;
+        bed.declared = false;
         Some(bed)
     }
 
