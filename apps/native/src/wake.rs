@@ -1,5 +1,6 @@
-//! Wait for commands and, when running, a motion event or an absolute deadline.
-//! Events coalesce. The queue and the ring hold the authoritative work.
+//! Wait for commands, up to two events or an absolute deadline. Events coalesce.
+//! The queue, the ring and the overlay hold the authoritative work. A command
+//! signal without a job keeps waiting, so any other work needs its own event.
 #[cfg(windows)]
 mod imp {
     use std::{
@@ -63,13 +64,14 @@ mod imp {
             &self,
             rx: &mpsc::Receiver<T>,
             timeout: Duration,
-            motion: Option<&Event>,
+            events: [Option<&Event>; 2],
         ) -> Result<T, mpsc::RecvTimeoutError> {
             use mpsc::{RecvTimeoutError::*, TryRecvError};
             let deadline = Instant::now() + timeout;
-            let mut handles: [HANDLE; 3] = [self.commands.0.as_raw_handle(), null_mut(), null_mut()];
+            let mut handles: [HANDLE; 4] =
+                [self.commands.0.as_raw_handle(), null_mut(), null_mut(), null_mut()];
             let mut count = 1;
-            if let Some(event) = motion {
+            for event in events.into_iter().flatten() {
                 handles[count] = event.0.as_raw_handle();
                 count += 1;
             }
@@ -97,14 +99,14 @@ mod imp {
                     }
                 }
                 // SAFETY: all n handles stay open across the wait. Commands have
-                // priority, including when the timer and motion signal coincide.
+                // priority, including when the timer and an event coincide.
                 let ms = remaining
                     .as_millis()
                     .saturating_add(1)
                     .min(u32::MAX as u128 - 1) as u32;
                 match unsafe { WaitForMultipleObjects(n as u32, handles.as_ptr(), 0, ms) } {
                     WAIT_OBJECT_0 => continue,
-                    WAIT_TIMEOUT | 1 | 2 => return rx.recv_timeout(Duration::ZERO),
+                    WAIT_TIMEOUT | 1..=3 => return rx.recv_timeout(Duration::ZERO),
                     _ => return rx.recv_timeout(remaining),
                 }
             }
@@ -229,7 +231,7 @@ mod imp {
             &self,
             rx: &mpsc::Receiver<T>,
             timeout: Duration,
-            motion: Option<&Event>,
+            events: [Option<&Event>; 2],
         ) -> Result<T, mpsc::RecvTimeoutError> {
             use mpsc::{RecvTimeoutError::*, TryRecvError};
             let deadline = Instant::now() + timeout;
@@ -243,37 +245,83 @@ mod imp {
                 if remaining.is_zero() {
                     return Err(Timeout);
                 }
-                let mut fds = [
-                    libc::pollfd {
-                        fd: self.commands.0.read_fd.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
-                    libc::pollfd {
-                        fd: motion.map_or(-1, |m| m.0.read_fd.as_raw_fd()),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
-                ];
-                let count = if motion.is_some() { 2 } else { 1 };
+                // poll skips the negative descriptor of an absent event.
+                let mut fds = [Some(&self.commands), events[0], events[1]].map(|event| libc::pollfd {
+                    fd: event.map_or(-1, |e| e.0.read_fd.as_raw_fd()),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
                 let ms = remaining.as_millis().saturating_add(1).min(i32::MAX as u128) as i32;
-                // SAFETY: pollfd slice has `count` live entries.
-                let rc = unsafe { libc::poll(fds.as_mut_ptr(), count, ms) };
+                // SAFETY: every entry is live and holds an open or a negative descriptor.
+                let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
                 if fds[0].revents & libc::POLLIN != 0 {
                     self.commands.drain();
                     continue;
                 }
-                if count == 2 && fds[1].revents & libc::POLLIN != 0 {
-                    if let Some(m) = motion {
-                        m.drain();
+                let mut signaled = false;
+                for (event, fd) in events.into_iter().zip(&fds[1..]) {
+                    if let Some(event) = event
+                        && fd.revents & libc::POLLIN != 0
+                    {
+                        event.drain();
+                        signaled = true;
                     }
-                    return rx.recv_timeout(Duration::ZERO);
                 }
-                if rc == 0 {
+                if signaled || rc == 0 {
                     return rx.recv_timeout(Duration::ZERO);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    // The editor's UI paints while the scene is idle. The render thread then
+    // waits seconds for a job and has to draw the new picture at once.
+    #[test]
+    fn an_event_ends_a_long_wait_and_a_command_signal_without_a_job_does_not() {
+        let wait = Wait::new().unwrap();
+        let paint = Event::new(None).unwrap();
+        let (_jobs, rx) = mpsc::channel::<()>();
+        let after = |event: &Event, timeout| {
+            let event = event.clone();
+            let sender = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(50));
+                event.notify();
+            });
+            let start = Instant::now();
+            assert_eq!(wait.receive(&rx, timeout, [None, Some(&paint)]), Err(mpsc::RecvTimeoutError::Timeout));
+            sender.join().unwrap();
+            start.elapsed()
+        };
+        assert!(after(&paint, Duration::from_secs(30)) < Duration::from_secs(10));
+        let timeout = Duration::from_millis(300);
+        assert!(after(&wait.commands, timeout) >= timeout);
+    }
+
+    #[test]
+    fn an_event_before_the_wait_is_kept_and_counts_once() {
+        let wait = Wait::new().unwrap();
+        let paint = Event::new(None).unwrap();
+        let (_jobs, rx) = mpsc::channel::<()>();
+        paint.notify();
+        paint.notify();
+        let took = |timeout| {
+            let start = Instant::now();
+            assert_eq!(wait.receive(&rx, timeout, [None, Some(&paint)]), Err(mpsc::RecvTimeoutError::Timeout));
+            start.elapsed()
+        };
+        assert!(took(Duration::from_secs(30)) < Duration::from_secs(10));
+        let timeout = Duration::from_millis(100);
+        assert!(took(timeout) >= timeout);
     }
 }
 
