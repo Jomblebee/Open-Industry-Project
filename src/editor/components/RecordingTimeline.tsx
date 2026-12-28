@@ -175,6 +175,8 @@ function Track({ controller }: Props) {
   const r = controller.recording
   useSyncExternalStore(r.subscribe, r.snapshot)
   const log = controller.sim.flowFacts
+  // The track marks each fact, so the run reports them while it is open.
+  useEffect(() => controller.sim.holdFacts(), [controller])
   useSyncExternalStore(useCallback(fn => log.subscribe(fn), [log]), () => log.rev())
   const done = controller.sim.interventions
   useSyncExternalStore(useCallback(fn => done.subscribe(fn), [done]), () => done.rev())

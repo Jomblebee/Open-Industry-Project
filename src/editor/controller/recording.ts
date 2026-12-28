@@ -413,7 +413,8 @@ export class RunRecording {
       if (!log) throw new ReplayRefused()
       inputs = { build: __BUILD_ID__, log }
     }
-    const chunks = recordingFile(clip, this.tags, this.host.sim.flowFacts.all(), from, to, inputs, this.history.scans)
+    const facts = this.host.sim.flowFacts
+    const chunks = recordingFile(clip, this.tags, facts.all(), from, to, inputs, this.history.scans, facts.factsFrom)
     const blob = new Blob(chunks as Uint8Array<ArrayBuffer>[], { type: 'application/octet-stream' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)

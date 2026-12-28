@@ -108,12 +108,41 @@ export class SimClient {
   setIgnoredEvents(rules: FlowFactLog['ignored']): void {
     if (rules === this.flowFacts.ignored) return
     this.flowFacts.setIgnored(rules)
-    if (this._running) this.post({ type: 'flowBreakpoints', config: this.flowFacts.activeBreakpoints })
+    if (this._running) this.sendBreakpoints()
   }
 
   setFlowBreakpoints(config: FlowFactLog['breakpoints']): void {
     this.flowFacts.configure(config)
-    if (this._running) this.post({ type: 'flowBreakpoints', config: this.flowFacts.activeBreakpoints })
+    if (this._running) this.sendBreakpoints()
+  }
+
+  /** Have the world report every kind of fact until the returned release is called (FlowFactLog.collecting). The
+   *  Events panel holds it while it is shown. Turned on during a run, the list is complete from that moment. */
+  holdFacts(): () => void {
+    const release = this.flowFacts.hold()
+    this.syncFacts()
+    return () => {
+      release()
+      this.syncFacts()
+    }
+  }
+
+  /** whether the running world was last told to report every fact */
+  private sentFacts = false
+  /** the sim time of the run's last frame */
+  private simTime = 0
+
+  private syncFacts(): void {
+    if (this._running && this.flowFacts.collecting !== this.sentFacts) this.sendBreakpoints()
+  }
+
+  private sendBreakpoints(): void {
+    const config = this.flowFacts.activeBreakpoints
+    if (config.facts !== this.sentFacts) {
+      this.sentFacts = config.facts === true
+      this.flowFacts.noteCollecting(this.sentFacts, this.simTime)
+    }
+    this.post({ type: 'flowBreakpoints', config })
   }
   /** the last `partIds` / `dressings` the worker sent: it omits them while unchanged (frameWire.ts), and every
    *  frame handed on re-attaches these, so consumers still see a complete BoxFrame */
@@ -236,9 +265,8 @@ export class SimClient {
         if (msg.flowFacts || msg.breakpoint || msg.flowOverflow || msg.loggedHits) {
           this.flowFacts.accept(msg.flowFacts ?? [], msg.flowOverflow, msg.breakpoint, this._running ? msg.simTime : undefined, msg.loggedHits)
         }
-        if (this._running && armed !== this.flowFacts.breakpoints) {
-          this.post({ type: 'flowBreakpoints', config: this.flowFacts.activeBreakpoints })
-        }
+        if (this._running) this.simTime = msg.simTime
+        if (this._running && armed !== this.flowFacts.breakpoints) this.sendBreakpoints()
         if (this.flowFacts.pause && msg.simTime > this.flowFacts.pause.time) this.flowFacts.clearPause()
         if (msg.tagChanges) this.onTagChanges(msg.tagChanges)
         if (msg.replayCut) {
@@ -389,7 +417,11 @@ export class SimClient {
     this.lastSent = this.settled = scene
     this.rememberPackages(scene.packages)
     this.firstRunLayout = this.rigLayout + 1
-    this.post({ type: 'start', nativeLayoutId: this.firstRunLayout, recordInputs: opts?.recordInputs, breakpoints: this.flowFacts.activeBreakpoints, scene, hz,
+    const breakpoints = this.flowFacts.activeBreakpoints
+    this.sentFacts = breakpoints.facts === true
+    this.simTime = 0
+    if (!this.sentFacts) this.flowFacts.noteCollecting(false, 0)
+    this.post({ type: 'start', nativeLayoutId: this.firstRunLayout, recordInputs: opts?.recordInputs, breakpoints, scene, hz,
       deferStepping: opts?.deferStepping, sandboxed: partSandboxActive(), compatibilityReason })
     const ask = this.dispenseOnStart
     this.dispenseOnStart = null

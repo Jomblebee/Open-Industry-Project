@@ -32,7 +32,7 @@ import { getProgram, setProgram, traceTags } from './programTools'
 import { recordedStimuli, recordingTools } from './recordingTools'
 import { robotPose } from './robotAgentTools'
 import { readShelfListing } from './shelfTools'
-import { configureEvents, controlSim, getSimulationEvents } from './simTools'
+import { configureEvents, controlSim, factCoverage, getSimulationEvents } from './simTools'
 import {
   AGENT_LABEL,
   AgentImageResult,
@@ -220,7 +220,8 @@ const getProblems: AgentTool = {
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   run: async (ctx) => {
     const r = await problems(ctx)
-    const facts = ctx.controller?.sim?.flowFacts.all() ?? []
+    const log = ctx.controller?.sim?.flowFacts
+    const facts = log?.all() ?? []
     const { folderError, folderNote } = ctx.store.getState()
     const ignored = documentSceneOf(ctx.store.getState()).ignoredEvents
     return {
@@ -238,6 +239,7 @@ const getProblems: AgentTool = {
             ...(facts.length > AGENT_FLOW_FACTS ? { flowFactsOmitted: facts.length - AGENT_FLOW_FACTS } : {}),
           }
         : {}),
+      ...(log ? factCoverage(log) : {}),
       errors: r.errors,
       warnings: r.warnings,
       problems: r.problems.map((p) => ({

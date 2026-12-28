@@ -27,7 +27,7 @@ import {
 import { lessonCode, loadLessonCode, subscribeLessonCode } from '../tutorial/lessonCode'
 import { visibleBox } from '../tutorial/visibleBox'
 import { onPointAtPart, type PointedPart } from '../tutorial/pointAt'
-import { isReadableTutorial, runnableTutorials } from '../../core/project/projectTutorial'
+import { isReadableTutorial, readsFacts, runnableTutorials } from '../../core/project/projectTutorial'
 import { TUTORIAL_STEPS, type TutorialContext, type TutorialStep } from '../tutorial/steps'
 import { lessonPanelShown, publishLesson, subscribeLesson, type LessonView } from '../tutorial/lessonView'
 import { endWalkthrough, setWalkthroughBusy, subscribeWalkthrough, walkthrough, walkthroughOverlayMounted, WALKTHROUGH_ID } from '../tutorial/walkthrough'
@@ -200,6 +200,9 @@ export function TutorialOverlay({ store, state, controller, view, narrow = false
     () => (runId === null ? null : walking ? (shownWalk?.tutorial ?? null) : (runnableTutorials(projectTutorials).find((x) => x.id === runId) ?? null)),
     [runId, walking, shownWalk, projectTutorials],
   )
+  // A step that replays at the Nth event of a kind counts the run's flow facts, so the run collects them (sim/client.ts).
+  const factsRead = active && !!run && readsFacts(run)
+  useEffect(() => (factsRead && controller ? controller.sim.holdFacts() : undefined), [factsRead, controller])
   // What turns a tutorial into steps is fetched for a project that has one (lessonCode.ts; App asks for it). A run
   // that starts or resumes before it has come keeps its place and has no step to show until it does.
   const code = useSyncExternalStore(subscribeLessonCode, lessonCode)

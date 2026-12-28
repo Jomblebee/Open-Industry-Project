@@ -55,6 +55,20 @@ function eventSim(ctx: AgentToolContext) {
   return sim
 }
 
+/** The agent's own hold on every fact (configure_events `collectFacts`), by sim. */
+const agentHolds = new WeakMap<object, () => void>()
+
+/** Whether the run's fact list is complete, for an answer that lists facts: off, or complete only from a time. */
+export function factCoverage(log: { collecting: boolean; factsFrom?: number }): Record<string, unknown> {
+  if (!log.collecting) {
+    return {
+      flowFactsOff: true,
+      flowFactsHint: 'Flow facts are collected only while the Events panel or the recording timeline is open, a breakpoint is set, or after configure_events with collectFacts: true. Turned on during a run, they start from that moment.',
+    }
+  }
+  return log.factsFrom !== undefined && Number.isFinite(log.factsFrom) && log.factsFrom > 0 ? { flowFactsFrom: log.factsFrom } : {}
+}
+
 function withAfter(sim: ReturnType<typeof eventSim>, event: FlowFact): FlowFact & { after?: Intervention } {
   const after = sim.interventions.before(event)
   return after ? { ...event, after } : event
@@ -233,18 +247,19 @@ export const getSimulationEvents: AgentTool = {
     const events = matches.slice(-100).reverse().map((event) => withAfter(sim, event))
     const ignoreRules = documentSceneOf(ctx.store.getState()).ignoredEvents ?? []
     const ignoredIds = events.filter((event) => ignoredEvent(ignoreRules, event)).map((event) => event.id)
-    return { events, ignoredIds, ignoreRules, more: matches.length > 100, overflow: log.overflow, breakpoints: log.breakpoints, lastHit: log.lastHit }
+    return { events, ignoredIds, ignoreRules, more: matches.length > 100, overflow: log.overflow, breakpoints: log.breakpoints, lastHit: log.lastHit, ...factCoverage(log) }
   },
 }
 
 export const configureEvents: AgentTool = {
   name: 'configure_events',
   description:
-    'Configure session simulation breakpoints (kinds, stallSeconds, variable, zonePart/zoneLink/cargo; kinds=[] clears) and/or add/remove a saved project event ignore rule.',
+    'Configure session simulation breakpoints (kinds, stallSeconds, variable, zonePart/zoneLink/cargo; kinds=[] clears), turn on collecting every flow fact (collectFacts), and/or add/remove a saved project event ignore rule.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,
     properties: {
+      collectFacts: { type: 'boolean', description: 'true collects every kind of flow fact from now on, as an open Events panel does; false stops this request' },
       breakpoints: {
         type: 'object',
         required: ['kinds'],
@@ -276,8 +291,19 @@ export const configureEvents: AgentTool = {
   run(ctx, args) {
     const bp = optObj(args, 'breakpoints')
     const ign = optObj(args, 'ignore')
-    if (!bp && !ign) throw new AgentToolError("give 'breakpoints', 'ignore' or both")
+    const collect = optBool(args, 'collectFacts')
+    if (!bp && !ign && collect === undefined) throw new AgentToolError("give 'breakpoints', 'ignore', 'collectFacts' or more than one")
     const out: Record<string, unknown> = {}
+    if (collect !== undefined) {
+      const sim = eventSim(ctx)
+      const held = agentHolds.get(sim)
+      if (collect && !held) agentHolds.set(sim, sim.holdFacts())
+      else if (!collect && held) {
+        agentHolds.delete(sim)
+        held()
+      }
+      out.collectingFacts = sim.flowFacts.collecting
+    }
     if (ign) {
       assertEditable(ctx.store)
       const { scene, packageEdit } = ctx.store.getState()

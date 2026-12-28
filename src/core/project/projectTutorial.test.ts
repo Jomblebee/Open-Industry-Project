@@ -5,7 +5,7 @@ import { PROJECT_VERSION, serializeProject, validateProject } from './project'
 import type { ProjectJSON } from './project'
 import { folderFilesToProject, isBinaryProjectFile, projectToFolderFiles, PROJECT_MANIFEST, unreferencedProjectFiles } from './projectFolder'
 import { oipBytesToProject, projectToOipBytes } from './projectArchive'
-import { isReadableTutorial, TUTORIAL_CONDITIONS, TUTORIAL_CONTROLS, TUTORIAL_PLACES, tutorialPartRefs, tutorialTextRuns, validateTutorial, validateTutorials } from './projectTutorial'
+import { isReadableTutorial, readsFacts, TUTORIAL_CONDITIONS, TUTORIAL_CONTROLS, TUTORIAL_FORMAT, TUTORIAL_PLACES, tutorialPartRefs, tutorialTextRuns, validateTutorial, validateTutorials, type ProjectTutorial } from './projectTutorial'
 import { SCENE_VERSION } from '../types'
 
 // a 1x1 PNG
@@ -267,5 +267,16 @@ describe('a project with tutorials', () => {
     // scripts/lib/projectFolderIo.cjs keeps a copy of the rule (plain Node cannot import this module)
     const reader = readFileSync(resolve(__dirname, '../../../scripts/lib/projectFolderIo.cjs'), 'utf8')
     expect(reader).toContain(String.raw`^tutorials\/images\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\.(png|jpg|jpeg|webp|gif|mp4|webm)$`)
+  })
+})
+
+describe('readsFacts', () => {
+  const tutorial = (steps: ProjectTutorial['steps']): ProjectTutorial => ({ format: TUTORIAL_FORMAT, id: 't', title: 'T', steps })
+  it('is true only for a step that replays at an event of a kind', () => {
+    expect(readsFacts(tutorial([{ title: 'A', text: 'a', advance: { when: 'replayAt', time: 3 } }]))).toBe(false)
+    expect(readsFacts(tutorial([{ title: 'A', text: 'a', advance: { when: 'replayAt', event: 'dropped' } }]))).toBe(true)
+    expect(readsFacts(tutorial([{ title: 'A', text: 'a', actions: [
+      { text: 'b', advance: { when: 'replayOpen' } }, { text: 'c', advance: { when: 'replayAt', event: 'stalled', occurrence: 2 } },
+    ] }]))).toBe(true)
   })
 })

@@ -75,36 +75,74 @@ enum Support<'a> {
     Guided(&'a crate::guided::Line),
     Contact {
         parts: &'a [Part],
-        decks: Vec<ContactDeck>,
+        decks: Decks,
         geometry: Option<(usize, &'a HashMap<u32, String>)>,
     },
 }
 
+/// The bounds of every conveyor deck, read from the contact world when a step
+/// first asks for them. A step with no cargo on or over a deck reads none.
+struct Decks {
+    ready: std::cell::OnceCell<Vec<ContactDeck>>,
+    spare: std::cell::Cell<Vec<ContactDeck>>,
+}
+
+impl Decks {
+    #[cfg(test)]
+    fn ready(decks: Vec<ContactDeck>) -> Self {
+        Self { ready: decks.into(), spare: Default::default() }
+    }
+
+    /// The storage, to reuse on the next step.
+    fn into_vec(self) -> Vec<ContactDeck> {
+        self.ready.into_inner().unwrap_or_else(|| self.spare.into_inner())
+    }
+}
+
 impl<'a> Support<'a> {
-    fn from_contact(world: usize, parts: &'a [Part], mut decks: Vec<ContactDeck>, solids: &'a HashMap<u32, String>) -> Self {
-        decks.clear();
-        bridge::with_buffers(world, |b| {
-            for (i, part) in parts.iter().enumerate() {
-                let Some(drive) = &part.drive else {
-                    continue;
-                };
-                for (zone, &body) in drive.bodies().iter().enumerate() {
-                    if let Some(aabb) = b.factory.bounds(body) {
-                        decks.push(ContactDeck {
-                            part: i,
-                            zone,
-                            min_x: f64::from(aabb.mins.x),
-                            max_x: f64::from(aabb.maxs.x),
-                            min_y: f64::from(aabb.mins.y),
-                            max_y: f64::from(aabb.maxs.y),
-                            min_z: f64::from(aabb.mins.z),
-                            max_z: f64::from(aabb.maxs.z),
-                        });
+    fn from_contact(world: usize, parts: &'a [Part], decks: Vec<ContactDeck>, solids: &'a HashMap<u32, String>) -> Self {
+        let decks = Decks { ready: Default::default(), spare: decks.into() };
+        Self::Contact { parts, decks, geometry: Some((world, solids)) }
+    }
+
+    /// The storage of the deck bounds, to reuse on the next step.
+    fn into_decks(self) -> Option<Vec<ContactDeck>> {
+        match self {
+            Self::Contact { decks, .. } => Some(decks.into_vec()),
+            _ => None,
+        }
+    }
+
+    fn decks<'d>(parts: &[Part], decks: &'d Decks, geometry: Option<(usize, &HashMap<u32, String>)>) -> &'d [ContactDeck] {
+        decks.ready.get_or_init(|| {
+            let mut out = decks.spare.take();
+            out.clear();
+            let Some((world, _)) = geometry else {
+                return out;
+            };
+            bridge::with_buffers(world, |b| {
+                for (i, part) in parts.iter().enumerate() {
+                    let Some(drive) = &part.drive else {
+                        continue;
+                    };
+                    for (zone, &body) in drive.bodies().iter().enumerate() {
+                        if let Some(aabb) = b.factory.bounds(body) {
+                            out.push(ContactDeck {
+                                part: i,
+                                zone,
+                                min_x: f64::from(aabb.mins.x),
+                                max_x: f64::from(aabb.maxs.x),
+                                min_y: f64::from(aabb.mins.y),
+                                max_y: f64::from(aabb.maxs.y),
+                                min_z: f64::from(aabb.mins.z),
+                                max_z: f64::from(aabb.maxs.z),
+                            });
+                        }
                     }
                 }
-            }
-        });
-        Self::Contact { parts, decks, geometry: Some((world, solids)) }
+            });
+            out
+        })
     }
 
     fn under(&self, x: f64, z: f64, bottom: f64, tol: f64) -> Option<String> {
@@ -121,7 +159,8 @@ impl<'a> Support<'a> {
                     part: part.to_owned(),
                     zone: 0,
                 }),
-            Self::Contact { parts, decks, .. } => {
+            Self::Contact { parts, decks, geometry } => {
+                let decks = Self::decks(parts, decks, *geometry);
                 let mut best: Option<(&ContactDeck, f64)> = None;
                 // Adjacent flex decks overlap at the hinges. Prefer the nearer
                 // center within one conveyor and keep scene order between parts.
@@ -342,6 +381,15 @@ struct BeamState {
     last: Option<FlickerRecord>,
 }
 
+/// A beam's names and whether its last flicker check left it clear with no
+/// gap open, by its place in the step's list of beams.
+#[derive(Clone)]
+struct QuietBeam {
+    part: String,
+    link: String,
+    clear: bool,
+}
+
 #[derive(Clone)]
 struct FlickerRecord {
     t: f64,
@@ -379,6 +427,8 @@ pub(super) struct Events {
     runtime: FlowTracker,
     names: HashMap<String, String>,
     watched: u32,
+    /// The kinds the breakpoint config names, watched with or without `collect`.
+    configured: u32,
     collect: bool,
     decks: Vec<ContactDeck>,
     symbols: HashMap<String, u32>,
@@ -392,6 +442,7 @@ pub(super) struct Events {
     driven_machines: HashMap<String, u32>,
     beams: HashMap<String, HashMap<String, BeamState>>,
     prev_tags: HashMap<String, BeamHistory>,
+    quiet: Vec<QuietBeam>,
     culled: Vec<(u32, [f32; 3], Option<String>, String)>,
     failed: Vec<(String, [f64; 3], String)>,
     next: u64,
@@ -894,7 +945,13 @@ impl Events {
         support.under(row[5], row[6], row[7], 0.5)
     }
 
+    /// `config["facts"]`, when given, turns collecting every kind on or off. A config without
+    /// it keeps the current setting, so trials and reviews stay on.
     pub(super) fn configure(&mut self, config: &Value) -> Result<(), String> {
+        let before = self.watched;
+        if let Some(on) = config["facts"].as_bool() {
+            self.collect = on;
+        }
         self.watched = 0;
         self.symbols.clear();
         self.ignored.clear();
@@ -944,18 +1001,80 @@ impl Events {
                 once,
             );
         }
-        if self.collect {
-            self.watched = ALL;
-        } else if self.watched == 0 {
+        self.configured = self.watched;
+        self.settle(before);
+        Ok(())
+    }
+
+    /// Turn collecting every kind on or off. The breakpoint config's own kinds stay watched.
+    pub(super) fn set_collect(&mut self, on: bool) {
+        let before = self.watched;
+        self.collect = on;
+        self.settle(before);
+    }
+
+    /// Set `watched` from `collect` and the configured kinds, and forget what the checks of
+    /// the kinds no longer watched keep between steps. A kind watched again later then starts
+    /// from the present, as at the start of a run: state from before the gap would report a
+    /// stall or a flicker that did not happen.
+    fn settle(&mut self, before: u32) {
+        self.watched = if self.collect { ALL } else { self.configured };
+        if self.watched == 0 {
             self.bodies.clear();
             self.stalls.clear();
+            self.throughs.clear();
+            self.throughs_done.clear();
             self.beams.clear();
             self.prev_tags.clear();
+            self.quiet.clear();
             self.culled.clear();
+            self.failed.clear();
             self.runtime = FlowTracker::default();
             self.next_rule = 0;
+            return;
         }
-        Ok(())
+        let dropped = before & !self.watched;
+        if dropped == 0 {
+            return;
+        }
+        const CARGO: u32 = DROPPED | TIPPED | LOST | STALLED;
+        if self.watched & CARGO == 0 {
+            // `sample` skips every cargo body now, so their rows would go stale.
+            for st in std::mem::take(&mut self.bodies).into_values() {
+                self.runtime.remove_body(st.slot);
+            }
+        }
+        if dropped & STALLED != 0 {
+            for ep in std::mem::take(&mut self.stalls).into_values() {
+                self.runtime.close_stall(ep.id);
+            }
+            for st in self.bodies.values_mut() {
+                st.support = None;
+                st.stalling = None;
+                // Clears the time the body's conveyor has run under it.
+                self.runtime.stall(st.slot, false);
+            }
+        }
+        if dropped & DROPPED != 0 {
+            for st in self.bodies.values_mut() {
+                st.pending = None;
+            }
+        }
+        if dropped & LOST != 0 {
+            self.culled.clear();
+        }
+        if dropped & FLICKER != 0 {
+            self.beams.clear();
+            self.prev_tags.clear();
+            self.quiet.clear();
+        }
+        if dropped & THROUGH != 0 {
+            self.throughs.clear();
+            self.throughs_done.clear();
+        }
+        if dropped & FAILED != 0 {
+            self.failed.clear();
+        }
     }
 
     fn identify(&self, fact: &mut Value, id: u32, part: Option<&str>) {
@@ -1402,132 +1521,162 @@ impl Events {
             }
         }
         if self.watched & FLICKER != 0 {
-            for sample in beams {
-                if !self.beams.contains_key(sample.part) {
-                    self.beams.insert(sample.part.into(), HashMap::new());
-                    self.prev_tags
-                        .insert(sample.part.into(), BeamHistory::default());
-                }
-                let history = self.prev_tags.get_mut(sample.part).unwrap();
-                history.observe(step, sample.tags);
-                let links = self.beams.get_mut(sample.part).unwrap();
-                let Some(s) = links.get_mut(sample.link) else {
-                    links.insert(
-                        sample.link.into(),
-                        BeamState {
-                            blocked: sample.hit,
-                            last_cargo: sample.cargo,
-                            clear_at: t,
-                            baseline: None,
-                            toggled: BTreeSet::new(),
-                            last: None,
-                        },
-                    );
-                    continue;
-                };
-                let gap = t - s.clear_at;
-                let since = s
-                    .last
-                    .as_ref()
-                    .filter(|last| sample.cargo == last.cargo)
-                    .map_or(f64::INFINITY, |last| t - last.t);
-                let action = self.runtime.beam(
-                    s.blocked,
-                    sample.hit,
-                    s.baseline.is_some(),
-                    sample.cargo == s.last_cargo,
-                    gap,
-                    since,
-                );
-                s.blocked = sample.hit;
-                if sample.hit {
-                    s.last_cargo = sample.cargo;
-                }
-                if action == 0 {
+            for (k, sample) in beams.enumerate() {
+                let known = self
+                    .quiet
+                    .get(k)
+                    .is_some_and(|q| q.part == sample.part && q.link == sample.link);
+                // A beam the last check left clear, with no gap open, gives
+                // nothing until it is blocked: the check would change nothing.
+                if known && !sample.hit && self.quiet[k].clear {
                     continue;
                 }
-                if action == 1 {
-                    s.clear_at = t;
-                    s.baseline = Some(history.previous.clone());
-                    s.toggled.clear();
-                }
-                if action != 3
-                    && let Some(base) = &s.baseline
-                {
-                    base.changes(&history.current, sample.tags, &mut s.toggled);
-                }
-                if action == 1 || action == 2 {
-                    continue;
-                }
-                s.baseline = None;
-                let toggled = std::mem::take(&mut s.toggled);
-                if action == 5
-                    && let Some(last) = &mut s.last
-                {
-                    last.count += 1;
-                    last.gap = last.gap.max(round3(gap));
-                    last.t = t;
-                    let before = last.tags.len();
-                    last.tags.extend(toggled);
-                    if let Some(idx) = last.index
-                        && let Some(existing) = self.pending.get_mut(idx)
-                    {
-                        existing["count"] = last.count.into();
-                        existing["gap"] = last.gap.into();
-                        existing["t"] = t.into();
-                        if last.tags.len() != before {
-                            existing["tags"] =
-                                Value::Array(last.tags.iter().cloned().map(Into::into).collect());
-                        }
-                        existing["message"] = message::flicker(&self.names, &self.bodies, existing).into();
+                self.flicker(step, t, &sample, &mut hit, logs);
+                let clear = self.beams[sample.part]
+                    .get(sample.link)
+                    .is_some_and(|s| !s.blocked && s.baseline.is_none());
+                if known {
+                    self.quiet[k].clear = clear;
+                } else {
+                    let entry = QuietBeam {
+                        part: sample.part.into(),
+                        link: sample.link.into(),
+                        clear,
+                    };
+                    if k < self.quiet.len() {
+                        self.quiet[k] = entry;
+                    } else {
+                        self.quiet.push(entry);
                     }
-                } else if action == 4 || action == 5 {
-                    self.next += 1;
-                    let g = round3(gap);
-                    let at = sample.point.map(round3);
-                    let mut fact = json!({
-                        "id": self.next,
-                        "kind": "flicker",
-                        "t": t,
-                        "at": at,
-                        "part": sample.part,
-                        "link": sample.link,
-                        "gap": g,
-                    });
-                    if let Some(cargo) = sample.cargo {
-                        self.identify(&mut fact, cargo, None);
-                    }
-                    if !toggled.is_empty() {
-                        fact["tags"] =
-                            Value::Array(toggled.iter().cloned().map(Into::into).collect());
-                    }
-                    fact["message"] = message::flicker(&self.names, &self.bodies, &fact).into();
-                    let stored = self.dispatch(
-                        FLICKER,
-                        (Some(sample.part), Some(sample.link), None),
-                        t,
-                        fact,
-                        &mut hit,
-                        logs,
-                    );
-                    let state = self
-                        .beams
-                        .get_mut(sample.part)
-                        .unwrap()
-                        .get_mut(sample.link)
-                        .unwrap();
-                    state.last = Some(FlickerRecord {
-                        t,
-                        cargo: sample.cargo,
-                        gap: g,
-                        count: 1,
-                        tags: toggled,
-                        index: stored,
-                    });
                 }
             }
         }
         hit
+    }
+
+    fn flicker(&mut self, step: u64, t: f64, sample: &BeamSample<'_>, hit: &mut Option<Value>, logs: &mut Vec<Value>) {
+        if !self.beams.contains_key(sample.part) {
+            self.beams.insert(sample.part.into(), HashMap::new());
+            self.prev_tags
+                .insert(sample.part.into(), BeamHistory::default());
+        }
+        let history = self.prev_tags.get_mut(sample.part).unwrap();
+        history.observe(step, sample.tags);
+        let links = self.beams.get_mut(sample.part).unwrap();
+        let Some(s) = links.get_mut(sample.link) else {
+            links.insert(
+                sample.link.into(),
+                BeamState {
+                    blocked: sample.hit,
+                    last_cargo: sample.cargo,
+                    clear_at: t,
+                    baseline: None,
+                    toggled: BTreeSet::new(),
+                    last: None,
+                },
+            );
+            return;
+        };
+        let gap = t - s.clear_at;
+        let since = s
+            .last
+            .as_ref()
+            .filter(|last| sample.cargo == last.cargo)
+            .map_or(f64::INFINITY, |last| t - last.t);
+        let action = self.runtime.beam(
+            s.blocked,
+            sample.hit,
+            s.baseline.is_some(),
+            sample.cargo == s.last_cargo,
+            gap,
+            since,
+        );
+        s.blocked = sample.hit;
+        if sample.hit {
+            s.last_cargo = sample.cargo;
+        }
+        if action == 0 {
+            return;
+        }
+        if action == 1 {
+            s.clear_at = t;
+            s.baseline = Some(history.previous.clone());
+            s.toggled.clear();
+        }
+        if action != 3
+            && let Some(base) = &s.baseline
+        {
+            base.changes(&history.current, sample.tags, &mut s.toggled);
+        }
+        if action == 1 || action == 2 {
+            return;
+        }
+        s.baseline = None;
+        let toggled = std::mem::take(&mut s.toggled);
+        if action == 5
+            && let Some(last) = &mut s.last
+        {
+            last.count += 1;
+            last.gap = last.gap.max(round3(gap));
+            last.t = t;
+            let before = last.tags.len();
+            last.tags.extend(toggled);
+            if let Some(idx) = last.index
+                && let Some(existing) = self.pending.get_mut(idx)
+            {
+                existing["count"] = last.count.into();
+                existing["gap"] = last.gap.into();
+                existing["t"] = t.into();
+                if last.tags.len() != before {
+                    existing["tags"] =
+                        Value::Array(last.tags.iter().cloned().map(Into::into).collect());
+                }
+                existing["message"] = message::flicker(&self.names, &self.bodies, existing).into();
+            }
+        } else if action == 4 || action == 5 {
+            self.next += 1;
+            let g = round3(gap);
+            let at = sample.point.map(round3);
+            let mut fact = json!({
+                "id": self.next,
+                "kind": "flicker",
+                "t": t,
+                "at": at,
+                "part": sample.part,
+                "link": sample.link,
+                "gap": g,
+            });
+            if let Some(cargo) = sample.cargo {
+                self.identify(&mut fact, cargo, None);
+            }
+            if !toggled.is_empty() {
+                fact["tags"] =
+                    Value::Array(toggled.iter().cloned().map(Into::into).collect());
+            }
+            fact["message"] = message::flicker(&self.names, &self.bodies, &fact).into();
+            let stored = self.dispatch(
+                FLICKER,
+                (Some(sample.part), Some(sample.link), None),
+                t,
+                fact,
+                hit,
+                logs,
+            );
+            let state = self
+                .beams
+                .get_mut(sample.part)
+                .unwrap()
+                .get_mut(sample.link)
+                .unwrap();
+            state.last = Some(FlickerRecord {
+                t,
+                cargo: sample.cargo,
+                gap: g,
+                count: 1,
+                tags: toggled,
+                index: stored,
+            });
+        }
     }
 }
 
@@ -1536,10 +1685,16 @@ impl World {
         &mut self.monitors.events.names
     }
 
-    /// A live session reports all facts. Only configured rules can pause it.
+    /// Report every kind of fact: trials, reviews and a new live session. Only configured
+    /// rules can pause the run. A live session's page turns this off with `facts: false` in
+    /// its breakpoint config while nothing on the page shows facts.
     pub(crate) fn collect_flow_facts(&mut self) {
-        self.monitors.events.collect = true;
-        self.monitors.events.watched = ALL;
+        self.monitors.events.set_collect(true);
+    }
+
+    /// Whether every kind of fact is collected now, not only the configured ones.
+    pub fn collects_flow_facts(&self) -> bool {
+        self.monitors.events.collect
     }
 
     /// Observe the same poses as the sensors with this tick's conveyor speeds.
@@ -1619,7 +1774,7 @@ impl World {
                 &support,
                 &mut m.logs,
             );
-            if let Support::Contact { decks, .. } = support {
+            if let Some(decks) = support.into_decks() {
                 m.events.decks = decks;
             }
             m.events.check_inside(
@@ -1665,6 +1820,10 @@ impl World {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "events_switch_tests.rs"]
+mod switch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1929,7 +2088,7 @@ mod tests {
             assert_eq!(part.frame.speed, Some(0.75));
             let support = Support::Contact {
                 parts: std::slice::from_ref(&part),
-                decks: vec![deck(14, 0.), deck(15, 1.)],
+                decks: Decks::ready(vec![deck(14, 0.), deck(15, 1.)]),
                 geometry: None,
             };
             for step in first..first + 120 {
@@ -1967,7 +2126,7 @@ mod tests {
         let support = Support::Contact {
             parts: &parts,
             geometry: None,
-            decks: vec![
+            decks: Decks::ready(vec![
                 ContactDeck {
                     part: 0,
                     zone: 0,
@@ -1988,7 +2147,7 @@ mod tests {
                     min_z: -1.,
                     max_z: 1.,
                 },
-            ],
+            ]),
         };
         let bodies = [
             Body {
@@ -2071,4 +2230,66 @@ mod tests {
         assert_eq!(parse_solid("conv1"), (Some("conv1"), None));
         assert_eq!(parse_solid("conv1 (belt)"), (Some("conv1"), Some("belt")));
     }
+
+    /// A beam that stays clear is skipped. Every fact, log and pause must
+    /// come out as when every beam is checked on every step.
+    #[test]
+    fn skipping_clear_beams_gives_the_same_flicker_facts() {
+        let fresh = || Events {
+            collect: true,
+            watched: ALL,
+            ..Events::default()
+        };
+        let (mut skipping, mut checking) = (fresh(), fresh());
+        let names = [("eyeA", "lens"), ("eyeA", "rear"), ("eyeB", "lens"), ("eyeC", "lens")];
+        let mut on = Fields::new();
+        on.insert("S1".into(), true.into());
+        on.insert("S2".into(), false.into());
+        let mut off = Fields::new();
+        off.insert("S1".into(), false.into());
+        off.insert("S2".into(), true.into());
+        // Long clear runs, blocks, gaps shorter and longer than the flicker
+        // gap, a second piece of cargo, and the list reordered by an edit.
+        let blocked = |step: u64, beam: usize| -> Option<u32> {
+            let phase = (step + 37 * beam as u64) % 400;
+            match phase {
+                100..=130 => Some(7),
+                133..=160 => Some(7),
+                200..=210 => Some(8),
+                240..=250 => Some(9),
+                253..=262 => Some(9),
+                300..=301 => Some(7),
+                _ => None,
+            }
+        };
+        let (mut logs_a, mut logs_b) = (Vec::new(), Vec::new());
+        for step in 1..=2400u64 {
+            let order: Vec<usize> = if step < 1200 { vec![0, 1, 2, 3] } else { vec![3, 1, 0] };
+            let samples = || {
+                order
+                    .iter()
+                    .map(|&i| {
+                        let cargo = blocked(step, i);
+                        BeamSample {
+                            part: names[i].0,
+                            link: names[i].1,
+                            hit: cargo.is_some(),
+                            cargo,
+                            point: [i as f64, 1., 0.],
+                            tags: if (step / 7) % 2 == 0 { &on } else { &off },
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            checking.quiet.clear();
+            let a = skipping.sample(step, 120, std::iter::empty(), samples().into_iter(), &Support::None, &mut logs_a);
+            let b = checking.sample(step, 120, std::iter::empty(), samples().into_iter(), &Support::None, &mut logs_b);
+            assert_eq!(a, b, "step {step}");
+        }
+        assert_eq!(logs_a, logs_b);
+        let facts = skipping.pending.drain();
+        assert!(facts.iter().any(|f| f["kind"] == "flicker"), "the pattern has flickers");
+        assert_eq!(facts, checking.pending.drain());
+    }
+
 }

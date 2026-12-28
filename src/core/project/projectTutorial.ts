@@ -357,6 +357,12 @@ export function isReadableTutorial(t: StoredTutorial): t is ProjectTutorial {
   return t.format === TUTORIAL_FORMAT
 }
 
+/** Whether a step waits on a run's flow facts (replay at the Nth event of a kind), so the run must collect them. */
+export function readsFacts(tutorial: ProjectTutorial): boolean {
+  const reads = (a?: TutorialAdvance) => a?.when === 'replayAt' && 'event' in a && a.event !== undefined
+  return tutorial.steps.some(step => reads(step.advance) || !!step.actions?.some(action => reads(action.advance)))
+}
+
 /** The tutorials of `list` this build can run. */
 export function runnableTutorials(list: readonly StoredTutorial[]): ProjectTutorial[] {
   return list.filter(isReadableTutorial)

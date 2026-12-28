@@ -53,7 +53,7 @@ The desktop MCP server exposes **37 tools** (35 editor tools + 2 native project 
 |---|---|---|
 | `get_guide` | yes | Project units, wired tags, placed parts, ST rules, test spec schema and tool workflow. |
 | `get_context` | yes | Current selection, isolated part, PLC cursor, run state, camera pose, active walkthrough and edit review status. |
-| `get_problems` | yes | Compile, wiring, part and layout problems, plus recent physical `flowFacts` and folder sync errors/notes. |
+| `get_problems` | yes | Compile, wiring, part and layout problems, plus recent physical `flowFacts` and folder sync errors/notes. `flowFactsOff` says the live run is not collecting facts, `flowFactsFrom` from when its list is whole. |
 | `capture_view` | yes | Clean 3D screenshot (`parts?`, `from?`, `keepCamera?`, or `from: "window"` for full UI). Pass `time` (sim seconds) to capture a recorded frame. |
 | `get_scene` | yes | List placed parts (`package?`, `within?`, `parent?`), pass `id` for one part's full params/declarations (or building perimeter/dock doors), or pass `line: true` for the material-flow graph. |
 | `get_catalog` | yes | List placeable packages (`query?`), inspect one package's declarations and frame (`id`), read its source (`id` + `source: "outline"\|"manifest"\|"behavior"\|"all"`, `lines?`), or list the desktop parts shelf (`external: "shelf"`). |
@@ -92,7 +92,7 @@ The desktop MCP server exposes **37 tools** (35 editor tools + 2 native project 
 | `trace_tags` | yes | Scan-by-scan changes of up to 64 PLC variables over 0.1–30 s wall time. |
 | `get_cargo` | yes | Live cargo poses, size, colour, tilt, heading (+ velocity and touching while paused). Optional `within` box. |
 | `get_simulation_events` | yes | Physical flow events (latest first, optional `id` or filters `kind`/`part`/`cargo`/`beforeId`), `ignoreRules`, `breakpoints` and `lastHit`. |
-| `configure_events` | no | Replace session `breakpoints` (`kinds: []` clears) and/or `add`/`remove` a saved project event `ignore` rule. |
+| `configure_events` | no | Replace session `breakpoints` (`kinds: []` clears), `collectFacts` (true collects every flow fact from now on, as an open Events panel does) and/or `add`/`remove` a saved project event `ignore` rule. |
 | `inspect_recording` | yes | Retained recording info (or `includeInputs: true` + `offset`), exact or `sampled: true` state at up to 20 `times`, exact/sampled `signal` history, or cargo `trajectory`. |
 | `retest_run` | yes | Verify recorded baseline (`baselineOnly: true`) and re-run the current editor PLC program against the recorded inputs and layout. |
 

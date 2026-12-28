@@ -542,6 +542,26 @@ mod tests {
         .unwrap()
     }
 
+    /// The page's `facts: false` rides the start commands, which apply before the first step.
+    #[test]
+    fn the_start_commands_turn_facts_off_before_the_first_step() {
+        REPLIES.take();
+        let mut session = Session::start(
+            json!({"type":"init","plan":crate::tests::factory(),"commands":[
+                {"type":"flowBreakpoints","config":{"kinds":[],"stallSeconds":3,"facts":false}}
+            ]}),
+            false,
+            Screen::default(),
+        )
+        .unwrap();
+        assert_eq!(session.run.world.steps(), 0);
+        assert!(!session.run.world.collects_flow_facts());
+        session.to(1);
+        assert!(!session.run.world.collects_flow_facts());
+        session.send(json!({"type":"flowBreakpoints","config":{"kinds":[],"stallSeconds":3,"facts":true}}));
+        assert!(session.run.world.collects_flow_facts());
+    }
+
     /// At a shift of 25 m a box leaves the guided range near step 290.
     fn jam() -> Session<Screen> {
         let mut document = oip_project::load(

@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { hitParts } from '../program/breakpointParts'
 import { conditionKeys } from '../../core/flow/conditions'
@@ -66,6 +66,7 @@ const M = defineMessages('events', {
   exit: 'A product exits {area}', exitCargo: 'Cargo #{id} exits {area}',
   exited: 'Cargo #{id} exited {part} / {link} at {time} s',
   entered: 'Cargo #{id} entered {part} / {link} at {time} s',
+  partial: 'Events are listed from {time} s, when checking started.',
 })
 
 function focus(controller: EditorController, fact: BreakpointHit): void {
@@ -382,6 +383,8 @@ export default function EventsPanel({ controller }: { controller: EditorControll
   const { sim, store } = controller
   const log = sim.flowFacts
   useSyncExternalStore(useCallback(fn => log.subscribe(fn), [log]), () => log.rev())
+  // The run reports every fact only while something shown reads them.
+  useEffect(() => sim.holdFacts(), [sim])
   const interventions = sim.interventions
   useSyncExternalStore(useCallback(fn => interventions.subscribe(fn), [interventions]), () => interventions.rev())
   const [kind, setKind] = useState('')
@@ -484,6 +487,8 @@ export default function EventsPanel({ controller }: { controller: EditorControll
       manage={() => ignoredButton.current?.click()} />}
     {pause && <PauseBanner controller={controller} pause={pause} />}
     <div className="event-scroll">
+      {log.factsFrom !== undefined && log.factsFrom > 0 && Number.isFinite(log.factsFrom) &&
+        <span className="event-partial">{t(M.partial, { time: log.factsFrom.toFixed(1) })}</span>}
       {log.overflow > 0 && <span>{t(M.omitted, { count: log.overflow })}</span>}
       {!rows.length && (!pause || !!kind || !!search) && <div className="event-empty">
         {kind || search ? <>

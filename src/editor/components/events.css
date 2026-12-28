@@ -46,6 +46,7 @@
 }
 .event-breaks[data-armed="true"] svg { color: var(--danger); }
 .event-scroll { flex: 1; overflow: auto; }
+.event-partial { display: block; padding: 6px 12px; color: var(--text-dim); }
 .event-empty {
   display: flex;
   flex-direction: column;

@@ -618,7 +618,9 @@ Where they show up:
   facts up to its earliest failing check (`src/editor/project/testFacts.ts`).
 
 The **Events** tab (the **Simulation Events** command) shows physical events from the live run, newest first.
-Its badge counts events even while another tab is open. A red dot means a breakpoint is enabled. Click a row to select the
+A live run checks for these events only while something reads them: this tab or the recording timeline is open, a
+breakpoint is active, a tutorial step waits on an event, or an agent asked. Opened during a run, the tab lists events from
+that moment and says so. Its badge counts the events found so far, also while another tab is open. A red dot means a breakpoint is enabled. Click a row to select the
 part and frame the recorded location from the direction you are looking, between 1.5 and 6 m away. Search by part name, id or `#` followed by a cargo id. Choose **Export JSON** to download the
 filtered rows, overflow count, session breakpoints and most recent hit. The tracker keeps up to 2,000 records.
 

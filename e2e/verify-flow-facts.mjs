@@ -89,14 +89,24 @@ async function main() {
     const before = await counts(page)
     const rowsBefore = await rowCount(page)
 
-    console.log('--- run: boxes ride off the end of the conveyor ---')
+    console.log('--- run with nothing reading facts ---')
     await page.evaluate(() => window.__oip.controller.run())
+    // The first box has fallen by 10 s: the watched run below reports it sooner.
+    await page.waitForFunction(() => (window.__oip.controller.lastFrame?.simTime ?? 0) > 10, null, { timeout: 60000 })
+    expect(await page.evaluate(() => window.__oip.controller.sim.flowFacts.size === 0), 'a run nobody reads collects no facts')
+    await page.evaluate(() => window.__oip.controller.stop())
+    await page.waitForFunction(() => !window.__oip.store.getState().running, null, { timeout: 8000 })
+
+    console.log('--- run: boxes ride off the end of the conveyor ---')
+    // The Problems dock is in front, so ask for the facts as an agent does.
+    await page.evaluate(() => { window.__oip.controller.sim.holdFacts(); window.__oip.controller.run() })
     // the positive signal: the client's log holds a dropped fact (no fixed wait; a box needs a few seconds to fall)
     const dropped = await page
       .waitForFunction(() => window.__oip.controller.sim.flowFacts.all().some((f) => f.kind === 'dropped'), null, { timeout: 60000 })
       .then(() => true, () => false)
     expect(dropped, 'the run collected a dropped fact')
     const fact = await page.evaluate(() => window.__oip.controller.sim.flowFacts.all().find((f) => f.kind === 'dropped') ?? null)
+    expect(fact?.t < 10, `the first box fell before 10 s (${fact?.t})`)
     expect(fact?.part === 'belt', `it names the conveyor the box fell from (got ${JSON.stringify(fact?.part)}: ${fact?.message})`)
     expect(/fell to the floor/.test(fact?.message ?? ''), `its message is the fact as the tracker wrote it (${fact?.message})`)
     // let the dock render whatever it would for the fact before reading it

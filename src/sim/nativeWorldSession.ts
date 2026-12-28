@@ -577,7 +577,8 @@ export class NativeWorldSession {
     const reason = compatibilityReason(start, pending)
     if (!reason) {
       const b = start.breakpoints
-      const commands: MainToWorker[] = b && (b.conditions?.length || b.zones?.length || b.kinds.length || b.repeats?.length)
+      // A new world reports every fact until the page says otherwise.
+      const commands: MainToWorker[] = b && (b.facts === false || b.conditions?.length || b.zones?.length || b.kinds.length || b.repeats?.length)
         ? [{ type: 'flowBreakpoints', config: b }, ...pending] : pending
       this.frames = new NativeWorldFrames(this.layout, this.io.web)
       if (this.watch) this.frames.attach(this.watch)

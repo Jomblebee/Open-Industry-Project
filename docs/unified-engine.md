@@ -1050,6 +1050,22 @@ beam gaps and repeated contact episodes. The [host](../src/core/flow/flowFacts.t
 resolves conveyor geometry and part names, requests contacts when a stall
 starts and maintains the event records and their messages.
 
+A live run checks every kind of fact only while the page asks for them. Checking
+them all costs about a quarter of an idle step. The page asks while the Events
+panel or the recording timeline is shown, while any breakpoint is active, while a tutorial step waits on
+the Nth event of a kind, and after an agent's `configure_events` with
+`collectFacts` ([FlowFactLog.collecting](../src/core/flow/flowFactLog.ts)). It
+sends the answer as `facts` in the breakpoint config, on Play and with each change
+([sim/client.ts](../src/sim/client.ts)). Without it the world watches only the
+kinds the breakpoints name ([events.rs](../engine/world/src/breakpoints/events.rs)
+`configure`). A kind that stops being watched forgets its state, so facts turned
+on during a run start from that moment, and the Events panel says when. The
+switch rides the breakpoint changes a rewind replays and a handoff carries.
+Project tests, trials and recording reviews always collect every fact. A run with
+facts off moves exactly as one with them on. A saved recording's header carries
+`eventsFrom` when its events do not cover the whole clip, and a replay of its
+input log reports them all again.
+
 For [physical event breakpoints](../engine/flow/src/breakpoints.rs), the host
 assigns numeric IDs to the part, link and product names in each rule set.
 It skips ignored events. Rust matches the remaining events, gives a pause

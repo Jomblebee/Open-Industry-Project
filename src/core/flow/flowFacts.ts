@@ -43,6 +43,9 @@ export interface FlowBreakpoints {
   stallSeconds: number
   conditions?: readonly ConditionRule[]
   zones?: readonly ZoneBreakpoint[]
+  /** Whether the world reports every kind of fact, not only the kinds above. Absent keeps the world's setting: on in
+   *  a new run, a test and a review. The page turns it off while nothing it shows reads facts (FlowFactLog.collecting). */
+  facts?: boolean
 }
 
 export type BreakpointHit = FlowFact | ConditionHit

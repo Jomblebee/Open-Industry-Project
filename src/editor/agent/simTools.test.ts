@@ -37,6 +37,7 @@ function standIn(store: EditorStore, simTime = 0, hz = 60) {
       flowFacts: new SimClient().flowFacts,
       interventions: new SimClient().interventions,
       setFlowBreakpoints: SimClient.prototype.setFlowBreakpoints,
+      holdFacts(this: { flowFacts: SimClient['flowFacts'] }) { return this.flowFacts.hold() },
       runHz: hz,
       inspectCargo: (): Promise<CargoDetail> =>
         Promise.resolve({ simTime: t, ids: new Uint32Array([4]), velocities: new Float32Array([0.6, 0, -0.0004]), touching: [[4, ['belt_1', 'floor']]] }),
@@ -257,6 +258,22 @@ describe('agent tools: holding the live sim', () => {
     expect(held.paused).toBe(true)
     expect((held.cargo as Record<string, unknown>[])[0]).toMatchObject({ id: 4, vel: [0.6, 0, -0], touching: ['belt_1', 'floor'] })
   })
+})
+
+it('says when flow facts are off and lets an agent turn them on', async () => {
+  const { ctx } = running()
+  const log = ctx.controller!.sim!.flowFacts
+  expect(await ok(ctx, 'get_simulation_events')).toMatchObject({ flowFactsOff: true })
+  expect(await ok(ctx, 'configure_events', { collectFacts: true })).toEqual({ collectingFacts: true })
+  expect(await ok(ctx, 'configure_events', { collectFacts: true })).toEqual({ collectingFacts: true })
+  expect(await ok(ctx, 'get_simulation_events')).not.toHaveProperty('flowFactsOff')
+  log.noteCollecting(true, 4)
+  expect(await ok(ctx, 'get_simulation_events')).toMatchObject({ flowFactsFrom: 4 })
+  expect(await ok(ctx, 'configure_events', { collectFacts: false })).toEqual({ collectingFacts: false })
+  expect(await ok(ctx, 'get_simulation_events')).toMatchObject({ flowFactsOff: true })
+  // a breakpoint collects them too
+  await ok(ctx, 'configure_events', { breakpoints: { kinds: ['dropped'] } })
+  expect(await ok(ctx, 'get_simulation_events')).not.toHaveProperty('flowFactsOff')
 })
 
 it('shares event filters and breakpoint settings with the live sim', async () => {

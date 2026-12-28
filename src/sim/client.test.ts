@@ -779,3 +779,58 @@ describe('a magazine request made while stopped (dispense)', () => {
     }
   })
 })
+
+describe('the flow facts switch', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  type Sent = { type: string; config?: { facts?: boolean }; breakpoints?: { facts?: boolean } }
+  const facts = (m: unknown) => {
+    const sent = m as Sent
+    return sent.type === 'start' ? sent.breakpoints?.facts : sent.config?.facts
+  }
+
+  it('follows a holder such as the Events panel and the active breakpoints, and says from when the list is whole', async () => {
+    vi.stubGlobal('location', { search: '' })
+    const { client, deliver } = await makeClient()
+    const sent = () => FakeWorker.last!.messages.filter(m => ['start', 'flowBreakpoints'].includes((m as Sent).type))
+    try {
+      client.start({ version: 4, parts: [] })
+      expect(facts(sent().at(-1))).toBe(false)
+      expect(client.flowFacts.factsFrom).toBe(Infinity)
+      deliver({ ...frame(0, {}), simTime: 2 } as WorkerToMain)
+
+      const release = client.holdFacts()
+      expect(facts(sent().at(-1))).toBe(true)
+      expect(client.flowFacts.factsFrom).toBe(2)
+      // a second holder changes nothing; the switch goes off with the last one
+      const other = client.holdFacts()
+      const count = sent().length
+      other()
+      expect(sent().length).toBe(count)
+      release()
+      release()
+      expect(facts(sent().at(-1))).toBe(false)
+      expect(sent().length).toBe(count + 1)
+
+      // a breakpoint keeps the facts on, and removing the last one turns them off
+      client.setFlowBreakpoints({ kinds: ['dropped'], stallSeconds: 3 })
+      expect(facts(sent().at(-1))).toBe(true)
+      client.setFlowBreakpoints({ kinds: [], stallSeconds: 3 })
+      expect(facts(sent().at(-1))).toBe(false)
+      client.setFlowBreakpoints({ kinds: ['dropped'], stallSeconds: 3, suspended: true })
+      expect(facts(sent().at(-1))).toBe(false)
+      client.setFlowBreakpoints({ kinds: [], stallSeconds: 3 })
+
+      // held while stopped: the next run starts with every fact and a whole list
+      client.stop()
+      const held = client.holdFacts()
+      const stopped = sent().length
+      client.start({ version: 4, parts: [] })
+      expect(sent().length).toBe(stopped + 1)
+      expect(facts(sent().at(-1))).toBe(true)
+      expect(client.flowFacts.factsFrom).toBeUndefined()
+      held()
+      expect(facts(sent().at(-1))).toBe(false)
+    } finally { client.dispose() }
+  })
+})

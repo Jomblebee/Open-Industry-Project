@@ -18,7 +18,7 @@ export interface BreakpointRequest {
   mode?: 'change' | 'rise' | 'fall'
 }
 
-export interface SessionBreakpoints extends Omit<FlowBreakpoints, 'ignored'> {
+export interface SessionBreakpoints extends Omit<FlowBreakpoints, 'ignored' | 'facts'> {
   suspended?: boolean
   repeats?: readonly EventBreakpoint[]
   /** Event kinds, condition ids and zone keys that belong only to this session. */
@@ -135,6 +135,10 @@ export class FlowFactLog {
 
   /** Keep disabled rules available for review without sampling them in the worker. */
   get activeBreakpoints(): FlowBreakpoints {
+    return { ...this.armed(), facts: this.collecting }
+  }
+
+  private armed(): FlowBreakpoints {
     const b = this.breakpoints
     if (b.suspended) return { kinds: [], stallSeconds: b.stallSeconds, ignored: this.rules }
     return {
@@ -147,8 +151,41 @@ export class FlowFactLog {
   }
 
   get activeCount(): number {
-    const { kinds, zones, repeats, conditions } = this.activeBreakpoints
+    const { kinds, zones, repeats, conditions } = this.armed()
     return (zones?.length ?? 0) + (conditions?.length ?? 0) + kinds.length + (repeats?.length ?? 0)
+  }
+
+  private holders = 0
+
+  /** Whether the world should report every kind of fact: while something that shows them holds the log ({@link hold}:
+   *  the Events panel, the recording timeline, an agent that asked) or any breakpoint is active. Checking every kind costs about a quarter of
+   *  an idle step, so a run nobody reads skips it. A breakpoint's own kinds are watched either way. */
+  get collecting(): boolean {
+    return this.holders > 0 || this.activeCount > 0
+  }
+
+  /** Ask for every fact until the returned release is called. */
+  hold(): () => void {
+    this.holders++
+    let held = true
+    this.bump()
+    return () => {
+      if (!held) return
+      held = false
+      this.holders--
+      this.bump()
+    }
+  }
+
+  /** The sim time from which this run's list is complete up to now, when it is not complete from the run's start:
+   *  when collecting came on during the run. Infinity while collecting is off. Undefined when the list covers the
+   *  whole run. The client sets it as it turns collecting on and off. */
+  factsFrom?: number
+
+  /** The world was told to report every fact (`on`) or only a breakpoint's kinds, at sim time `at`. */
+  noteCollecting(on: boolean, at: number): void {
+    this.factsFrom = on ? at : Infinity
+    this.bump()
   }
 
   configure(config: SessionBreakpoints): void {
@@ -168,6 +205,7 @@ export class FlowFactLog {
 
   /** A new run clears events and keeps the session breakpoints. */
   clear(): void {
+    this.factsFrom = undefined
     if (!this.byId.size && !this.lastHit && !this.overflow) return
     this.markers.length = 0
     this.hits.clear()
@@ -191,6 +229,8 @@ export class FlowFactLog {
     this.breakpoints = breakpoints
     this.pause = undefined
     this.overflow = overflow
+    // The world runs on from `time` with collecting as it is now.
+    if (this.factsFrom !== undefined && time < this.factsFrom && this.collecting) this.factsFrom = time
     this.bump()
   }
 

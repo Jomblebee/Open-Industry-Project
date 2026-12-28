@@ -15,10 +15,10 @@ try {
   const wire = await vite.ssrLoadModule('/src/core/live/liveFrameWire.ts')
   const { recordedBodies } = await vite.ssrLoadModule('/src/core/cargoSnapshot.ts')
   const { header, readFrame } = openRecording(path, wire)
-  const { times, gaps, events, tags, replay, scans } = header
+  const { times, gaps, events, eventsFrom, tags, replay, scans } = header
   const breaks = new Set(gaps)
   const change = ([time, tag, value, part]) => ({ change: true, time, tag, value, ...(part !== undefined ? { part } : {}) })
-  console.log(recordingJson({ start: times[0], end: times.at(-1), frames: times.length, events,
+  console.log(recordingJson({ start: times[0], end: times.at(-1), frames: times.length, events, ...(eventsFrom !== undefined ? { eventsFrom } : {}),
     ...(scans && { scans: { ...scans, ranges: scans.ranges.map(({ changes, ...range }) => ({ ...range, changes: changes.length })) } }),
     ...(tags ? { tagsExactFrom: tags.exactFrom, tagsAtStart: tags.start.map(change), tagChanges: tags.changes.length } : {}),
     // the input log itself is not printed: it holds the project and its program. scripts/replay-recording.mjs replays it.
