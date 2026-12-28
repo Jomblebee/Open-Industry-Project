@@ -127,7 +127,7 @@ pub fn run() -> Result<(), String> {
             post(json!({"type":"alive"}))?;
             heartbeat = Instant::now();
         }
-        match wait.receive(&rx, delay, None) {
+        match wait.receive(&rx, delay, [None, None]) {
             Ok(cmd) => session.command(cmd)?,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),

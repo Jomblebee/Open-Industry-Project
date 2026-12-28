@@ -538,7 +538,7 @@ mod tests {
         let latest = writer.publish(first, true, |_| {}).unwrap();
         tx.send(1).unwrap();
         wait.commands.notify();
-        let next = || wait.receive(&rx, Duration::from_secs(1), Some(&reader.ready));
+        let next = || wait.receive(&rx, Duration::from_secs(1), [Some(&reader.ready), None]);
         assert_eq!(next(), Ok(1));
         assert_eq!(next(), Err(mpsc::RecvTimeoutError::Timeout));
         assert_eq!(reader.latest(), latest);
