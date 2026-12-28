@@ -809,15 +809,15 @@ impl Viewport {
         motion.into_iter().chain(pictures).min()
     }
 
-    /// True when the render thread needs `ring.ready` to wake from an idle wait.
-    /// False while already waiting on `refresh.next` for a queued or interpolating frame.
-    pub fn wants_motion_signal(&self, ring: &Ring) -> bool {
-        self.error.get().is_none()
-            && self.pending_retry.is_none()
-            && !self.redraw_pending
-            && self.refresh.pending.is_none()
-            && self.follow.armed()
-            && !self.follow.pending(ring)
+    /// True while the scene has a retried, queued or interpolating frame to draw
+    /// at `refresh.next`.
+    pub fn frame_due(&self, ring: &Ring) -> bool {
+        self.redraw_pending || self.refresh.pending.is_some() || self.follow.pending(ring)
+    }
+
+    /// True when `ring.ready` can bring a new frame to draw.
+    pub fn follows_motion(&self) -> bool {
+        self.error.get().is_none() && self.pending_retry.is_none() && self.follow.armed()
     }
 
     #[cfg(unix)]

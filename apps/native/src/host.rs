@@ -467,6 +467,12 @@ fn render(
     let mut pending = BTreeMap::<u64, Job>::new();
     let mut preparing = false;
     loop {
+        // Read before the wait is computed. A sample published in between then
+        // ends the wait through its event instead of being missed.
+        let (frame_due, wants_motion) = viewport.as_ref().map_or((false, false), |(v, ring)| {
+            let due = v.frame_due(ring);
+            (due, !due && v.follows_motion())
+        });
         // Never advance past a missing edit or a synchronous pick in flight.
         let motion_wait = if pending.is_empty() {
             viewport.as_ref().ok().and_then(|(v, ring)| v.motion_wait(ring))
@@ -490,12 +496,13 @@ fn render(
         preparing = false;
         // Only listen for new ring publications while idle and waiting for one.
         // When a frame is already due or queued, sleep cleanly until refresh.next.
-        let signal = viewport.as_ref().ok().and_then(|(v, ring)| {
-            (motion_wait.is_some() && v.wants_motion_signal(ring)).then_some(&ring.ready)
+        let signal = viewport.as_ref().ok().and_then(|(_, ring)| {
+            (motion_wait.is_some() && wants_motion).then_some(&ring.ready)
         });
         // A paint must not end the wait for a missing edit, which fails the
-        // edits behind it.
-        let paint = paint.as_ref().filter(|_| pending.is_empty());
+        // edits behind it. A due frame draws the paint too. Presenting it alone
+        // first would take a refresh from the motion under FIFO.
+        let paint = paint.as_ref().filter(|_| pending.is_empty() && !frame_due);
         let job = match wake.receive(&jobs, wait, [signal, paint]) {
             Ok(job) => job,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,

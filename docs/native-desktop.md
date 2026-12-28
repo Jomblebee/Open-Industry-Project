@@ -700,7 +700,9 @@ stepping when rendering falls behind.
 On a stable camera, the [scene table](../src/render/scene/table.ts) checks
 that the native bindings cover every pending motion change. The editor can
 then leave those changes queued. The [render thread](../apps/native/src/viewport/follow.rs)
-wakes on a motion event, a display deadline or an editor command. It skips
+wakes on a motion event, a display deadline or an editor command. On Linux and
+macOS a page paint also wakes it, unless a scene frame is already due. That frame
+then shows the paint, so the two share one present. It skips
 unchanged samples and releases the slot before acquiring a swapchain image.
 It checks again after acquisition and can interpolate between adjacent samples
 at the monitor rate. The editor renews the bindings after 250 ms of continuous
