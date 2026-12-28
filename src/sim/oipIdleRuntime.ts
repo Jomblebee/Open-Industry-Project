@@ -3,9 +3,10 @@ import { stepAxis } from '../core/motionAxis'
 import { motionTrig } from '../core/motionTrig'
 import { compileComponents } from '../core/parts/componentProgram'
 import { oipController } from '../core/parts/oipCompiler'
-import type { ParamValue, PartContext, Servo } from '../core/parts/partApi'
+import type { ParamValue, PartContext, PartDefinition, Servo } from '../core/parts/partApi'
 import type { RigJoint } from '../core/parts/partPackage'
-import { instantiatePartScript, resolvePartParams } from '../core/parts/partScript'
+import { compilePartScript, instantiatePartScript, resolvePartParams } from '../core/parts/partScript'
+import type { CompiledPartScript } from '../core/parts/partScript'
 import { arrayInstanceDeltas, posableRestPlaces, type PosableArraySpec, type RigParams, type SubPose } from '../core/rig/rigPose'
 import { createRobot, robotDeclOf, type RobotHost } from '../core/robot/robotController'
 import { clockRuntime } from '../core/signalModule'
@@ -19,6 +20,19 @@ import { tagKey } from './tagBindings'
 
 const NO_OUT: Record<string, never> = Object.freeze({})
 const CLEAR_BEAM = Object.freeze({ hit: false, distance: 0, color: Object.freeze([0, 0, 0]) })
+
+/** One definition per compiled script. compileComponents sends a definition to Rust once and then only a machine's
+ *  params, but it knows a definition by its object. The Rust compiler made it, so machines can share it. */
+const definitions = new WeakMap<CompiledPartScript, PartDefinition>()
+function definitionOf(source: string): PartDefinition | null {
+  const script = compilePartScript(source)
+  let def: PartDefinition | null | undefined = definitions.get(script)
+  if (!def) {
+    def = instantiatePartScript(source).def
+    if (def) definitions.set(script, def)
+  }
+  return def
+}
 
 let turntableDevices: DeviceRuntime | undefined
 let unboundClock: ReturnType<typeof clockRuntime> | undefined
@@ -84,7 +98,7 @@ export function createOipIdleInstance(
   arraysJson?: string,
 ): IdleBehaviorInstance | null {
   try {
-    const { def } = instantiatePartScript(source)
+    const def = definitionOf(source)
     if (!def) return null
     const params = resolvePartParams(def.params, JSON.parse(paramsJson) as Record<string, ParamValue>)
     const controller = oipController(def)

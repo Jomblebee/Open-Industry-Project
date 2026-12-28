@@ -1020,6 +1020,7 @@ export class EditorController {
     this.unsubscribePackages()
     this.lateScripts.dispose()
     this.uses.pendingCompiler = undefined
+    clearTimeout(this.uses.nextPass)
     this.unsubscribeDiagnostics()
     window.removeEventListener('pagehide', this.flushCamera)
     this.view.onCameraSettled = null
