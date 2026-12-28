@@ -12,7 +12,7 @@ import { buildVersion, numericBuildVersion } from './build-id.mjs'
 import { download } from './nativeDownload.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const version = '158.0.7'
+export const version = '158.0.7'
 const tag = `cef_binary_${version}+g8900448+chromium-158.0.8127.108`
 
 const PLATFORMS = {

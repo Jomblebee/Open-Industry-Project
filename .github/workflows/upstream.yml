@@ -1,0 +1,47 @@
+name: Upstream releases
+
+# Checks every week for what Dependabot cannot see (scripts/check-upstream.mjs says what) and keeps one issue with the
+# result. A run by hand does the same.
+on:
+  schedule:
+    - cron: '17 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream
+
+env:
+  CARGO_AUDIT: 0.23.0
+  CARGO_AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+
+jobs:
+  check:
+    # A fork has its own copy of the schedule.
+    if: github.repository == 'Open-Industry-Project/Open-Industry-Project'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Get cargo-audit
+        run: |
+          name="cargo-audit-x86_64-unknown-linux-musl-v$CARGO_AUDIT"
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 3 -o cargo-audit.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$CARGO_AUDIT/$name.tgz"
+          echo "$CARGO_AUDIT_SHA256  cargo-audit.tgz" | sha256sum -c
+          tar -xzf cargo-audit.tgz --strip-components 1 "$name/cargo-audit"
+      - name: Check and update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-upstream.mjs --cargo-audit "$RUNNER_TEMP/cargo-audit" --issue ryevdokimov

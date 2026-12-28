@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 import { download } from './nativeDownload.mjs'
 
-const version = '2.7.4'
+export const version = '2.7.4'
 const release = `https://github.com/libplctag/libplctag/releases/download/v${version}/libplctag_${version}_`
 const license = {
   url: `https://raw.githubusercontent.com/libplctag/libplctag/v${version}/LICENSE-1.MPL`,

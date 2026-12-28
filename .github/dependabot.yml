@@ -1,6 +1,7 @@
 # Dependency update PRs. Every bump still has to pass CI and be merged by hand, so the npm folders get one grouped
 # PR a month, and an update that needs its own decision is listed under `ignore` with what would lift it. Security
-# advisories are checked separately on every PR (scripts/audit-deps.mjs).
+# advisories are checked separately on every PR (scripts/audit-deps.mjs). What no package manager lists (libplctag, CEF,
+# the vendored USD reader) and advisories in the Rust crates are checked every week (upstream.yml).
 version: 2
 updates:
   # The workflows pin every action to a commit SHA (with its tag in a comment); Dependabot keeps
@@ -10,12 +11,14 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    assignees: [ryevdokimov]
 
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    assignees: [ryevdokimov]
     groups:
       # minor + patch in one PR; a major still gets a PR of its own
       minor-and-patch:
@@ -41,6 +44,7 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
+    assignees: [ryevdokimov]
     groups:
       minor-and-patch:
         update-types:
@@ -51,3 +55,37 @@ updates:
       # that no longer carry the client's socket address. The v4 provider works with the v3 server.
       - dependency-name: '@hocuspocus/*'
         update-types: ['version-update:semver-major']
+
+  # The installer tools and the viewer's MCP server, each with its own lockfile.
+  - package-ecosystem: npm
+    directories:
+      - /apps/native/packaging
+      - /viewer/mcp
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    assignees: [ryevdokimov]
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  # The desktop app only. The crates under engine/ are also compiled to the WebAssembly that is checked in, so a change
+  # to their lockfiles needs `npm run build-engine` or `npm run build-renderer`, which Dependabot cannot run.
+  - package-ecosystem: cargo
+    directory: /apps/native
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    assignees: [ryevdokimov]
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # Its version and the hashes in scripts/lib/nativeCef.mjs change together.
+      - dependency-name: cef
+      # The same version as engine/renderer, which hands its wgpu objects to the app.
+      - dependency-name: wgpu

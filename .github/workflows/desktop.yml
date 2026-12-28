@@ -1,7 +1,8 @@
 name: Desktop
 
 # Native desktop build and verification on Windows, Linux and macOS (Rust + CEF), and the release of its installers.
-# A push builds and tests each platform, and installs and starts the unsigned packages.
+# A push, or a pull request that updates a dependency, builds and tests each platform, and installs and starts the
+# unsigned packages.
 # A manual run on main with `upload` signs the Windows installer and publishes both platforms together to
 # downloads.openindustryproject.org/desktop/, which installed copies check for updates. Without `upload` it does the
 # same and stops before publishing. It still signs, which spends KeyLocker signatures. Publishing needs a passed CI run
@@ -38,10 +39,19 @@ on:
       - examples/oip-script/**
       - examples/parts/**
       - .github/workflows/desktop.yml
+  # A dependency update changes no code of ours, so these tests are the only review of what it does.
+  pull_request:
+    branches:
+      - main
+    paths:
+      - apps/native/Cargo.lock
+      - apps/native/packaging/package-lock.json
+      - scripts/lib/nativeCef.mjs
+      - scripts/lib/nativePlctag.mjs
 
 concurrency:
   group: desktop-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 permissions:
   contents: read
