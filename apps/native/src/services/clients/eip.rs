@@ -51,7 +51,7 @@ fn library_path() -> PathBuf {
         return path.into();
     }
     if cfg!(test) {
-        return Path::new(env!("CARGO_MANIFEST_DIR")).join("target/libplctag-2.7.3").join(LIBRARY);
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join("target/libplctag-2.7.4").join(LIBRARY);
     }
     std::env::current_exe().unwrap_or_default().with_file_name(LIBRARY)
 }

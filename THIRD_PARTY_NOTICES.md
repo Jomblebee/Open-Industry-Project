@@ -234,11 +234,11 @@ The desktop app's PLC links use three more libraries:
   MPL-2.0. Its nine crates (`async-opcua` and `async-opcua-*`) are compiled in unmodified. Their source code is
   on [crates.io](https://crates.io/crates/async-opcua/0.20.1) under the versions in `apps/native/Cargo.lock`.
   The crates it depends on are under permissive licenses.
-- **[libplctag](https://github.com/libplctag/libplctag) 2.7.3**, the EtherNet/IP client, is MPL-2.0 OR
+- **[libplctag](https://github.com/libplctag/libplctag) 2.7.4**, the EtherNet/IP client, is MPL-2.0 OR
   LGPL-2.0-or-later and is distributed here under the MPL-2.0. `scripts/lib/nativePlctag.mjs` downloads the
   upstream release, checks it against a pinned SHA-256 and puts the unmodified library beside the executable
   with its license (`LICENSE-libplctag.txt`). Its source code is at
-  <https://github.com/libplctag/libplctag/tree/v2.7.3>.
+  <https://github.com/libplctag/libplctag/tree/v2.7.4>.
 - **`TcAdsDll.dll`** (Beckhoff), for the ADS link, is not included. The app loads it from the TwinCAT
   installation already on the computer, or from the path in `OIP_TCADSDLL_PATH`, under Beckhoff's own license
   terms.
