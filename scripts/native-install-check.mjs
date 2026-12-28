@@ -67,9 +67,13 @@ function traces(exe, old) {
   }
 }
 
-function entry(hive) {
+function entryKey(hive) {
   const found = spawnSync('reg', ['query', `${hive}\\${UNINSTALL}`, '/s', '/f', 'Open Industry Project', '/d'], { encoding: 'utf8' })
-  const key = found.stdout.split(/\r?\n/).find(line => line.startsWith('HKEY_'))?.trim()
+  return found.stdout.split(/\r?\n/).find(line => line.startsWith('HKEY_'))?.trim()
+}
+
+function entry(hive) {
+  const key = entryKey(hive)
   if (!key) return
   const value = name => new RegExp(`${name}\\s+REG_SZ\\s+(.+)`).exec(execFileSync('reg', ['query', key, '/v', name], { encoding: 'utf8' }))?.[1].trim()
   return { version: value('DisplayVersion'), remove: /^"([^"]+)"/.exec(value('QuietUninstallString'))[1] }
@@ -180,7 +184,8 @@ await start(exe)
 if (!allUsers) await start(exe, true)
 // The uninstaller goes on from a copy of itself after this returns.
 execFileSync(now.remove, [allUsers ? '/allusers' : '/currentuser', '/S'], { stdio: 'inherit' })
-await until('the app is removed', () => !existsSync(exe) && !entry(hive))
+// It deletes the entry's values one at a time, so only the key says whether the entry is still there.
+await until('the app is removed', () => !existsSync(exe) && !entryKey(hive))
 assert.notEqual(spawnSync('reg', ['query', link]).status, 0, 'The link is left')
 console.log('PASS: install', allUsers ? 'for all users' : 'over the released app')
 process.exit(0)
