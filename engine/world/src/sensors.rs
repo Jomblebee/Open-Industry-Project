@@ -506,6 +506,12 @@ impl Sensors {
             .filter_map(|z| Some((z.name.as_str(), [z.cx, z.cy, z.cz], z.watching.as_deref()?)))
     }
 
+    /// Give a beam the marks of what it reads, as a read of marked cargo would.
+    #[cfg(test)]
+    pub(crate) fn set_marks(&mut self, beam: usize, marks: Option<Tags>) {
+        self.beams[beam].marks = marks.map(Arc::new);
+    }
+
     pub(super) fn marks(&self) -> impl Iterator<Item = (&str, &Tags)> {
         self.beams
             .iter()

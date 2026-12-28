@@ -2,6 +2,7 @@
 pub(crate) mod columns;
 use crate::{Dressing, Tags, World};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 #[derive(Clone, Default)]
 struct Drive {
@@ -26,6 +27,17 @@ impl Drive {
         self.distance += delta.abs();
         self.reverse = (if speed == 0. { previous } else { speed }) < 0.;
         true
+    }
+
+    fn row(&self) -> Value {
+        json!({"time":self.time, "travel":self.travel, "distance":self.distance, "reverse":self.reverse})
+    }
+
+    fn matches(&self, row: &Value) -> bool {
+        row["time"].as_f64() == Some(self.time)
+            && row["travel"].as_f64() == Some(self.travel)
+            && row["distance"].as_f64() == Some(self.distance)
+            && row["reverse"] == self.reverse
     }
 }
 
@@ -69,7 +81,18 @@ impl Presentation {
         self.editor.drives_changed = true;
     }
 
+    /// The editor's sample, and with a new layout the places of links and beams in the native motion stream.
     pub fn emit(&mut self, world: &World, layout: u32, header: &mut Value) -> Vec<f32> {
+        let fresh = self.editor.layout != layout;
+        let poses = self.emit_records(world, layout, header);
+        if fresh {
+            world.publish_links(header);
+        }
+        poses
+    }
+
+    /// The editor's sample for a page that takes link poses and beams from the records. It has no motion stream.
+    pub fn emit_records(&mut self, world: &World, layout: u32, header: &mut Value) -> Vec<f32> {
         self.editor.emit(world, layout, &self.drives, header)
     }
 }
@@ -105,6 +128,7 @@ impl ReviewMotion {
         let mut header = json!({"type":"frame","count":world.products(),"simTime":world.steps() as f64/world.hz() as f64,
             "step":world.steps()});
         let poses = Editor::default().emit(world, 1, &self.0, &mut header);
+        world.publish_links(&mut header);
         (header, poses)
     }
 }
@@ -117,8 +141,80 @@ struct Editor {
     tag_changes: Option<Vec<usize>>,
     drives_changed: bool,
     beams: Vec<(f64, [f64; 3], bool)>,
-    marked_beams: bool,
+    /// The parts that had a marked beam at the last sample.
+    marked: HashSet<String>,
+    /// The cargo shapes the page holds.
+    shapes: Tags,
     dressings: Vec<Dressing>,
+}
+
+/// The machine columns sent as records, in the order of `columns`.
+const FIELDS: [&str; 6] = ["joints", "subPoses", "lamps", "displays", "values", "copySpeeds"];
+
+fn columns(f: &crate::Frame) -> [&crate::frame::Fields; 6] {
+    [&f.joints, &f.sub_poses, &f.lamps, &f.displays, &f.values, &f.copy_speeds]
+}
+
+fn yaw(fwd: [f64; 3]) -> f64 {
+    (-fwd[2]).atan2(fwd[0])
+}
+
+/// The beamHits rows of the parts `wanted` accepts.
+fn beam_rows(world: &World, wanted: impl Fn(&str) -> bool) -> Value {
+    let mut rows = Value::Object(Tags::new());
+    for (id, name, distance, color, hit) in world.motion_beams() {
+        if wanted(id) {
+            rows[id][name] = json!({"distance":distance, "color":color, "hit":hit});
+        }
+    }
+    for (id, name, marks) in world.beam_marks() {
+        if wanted(id) {
+            rows[id][name]["marks"] = Value::Object(marks.clone());
+        }
+    }
+    rows
+}
+
+/// Send the rows of a column that differ from the page's, and drop the ones that are gone. Rows are compared
+/// before any JSON is built, since most are constant. A column the page lacks is sent whole.
+fn update<'a, R>(
+    records: &mut Tags,
+    header: &mut Value,
+    field: &str,
+    rows: impl Iterator<Item = (&'a str, R)> + Clone,
+    same: impl Fn(&Value, &R) -> bool,
+    build: impl Fn(&R) -> Value,
+) {
+    let Some(Value::Object(stored)) = records.get_mut(field) else {
+        let whole: Tags = rows.map(|(id, row)| (id.to_owned(), build(&row))).collect();
+        header[field] = Value::Object(whole.clone());
+        records.insert(field.into(), Value::Object(whole));
+        return;
+    };
+    let mut set = Tags::new();
+    let mut count = 0;
+    for (id, row) in rows.clone() {
+        count += 1;
+        if !stored.get(id).is_some_and(|last| same(last, &row)) {
+            let row = build(&row);
+            stored.insert(id.to_owned(), row.clone());
+            set.insert(id.to_owned(), row);
+        }
+    }
+    let mut drop = Vec::new();
+    if stored.len() != count {
+        let live: HashSet<&str> = rows.map(|(id, _)| id).collect();
+        stored.retain(|id, _| {
+            let keep = live.contains(id.as_str());
+            if !keep {
+                drop.push(id.clone());
+            }
+            keep
+        });
+    }
+    if !set.is_empty() || !drop.is_empty() {
+        header["recordPatches"][field] = json!({"set": set, "drop": drop});
+    }
 }
 
 impl World {
@@ -151,11 +247,13 @@ impl Editor {
         let changed = self.layout != layout;
         if changed {
             self.layout = layout;
-            let Value::Object(columns) = world.motion_layout() else {
+            let Value::Object(mut columns) = world.motion_layout() else {
                 unreachable!()
             };
+            if let Some(Value::Object(shapes)) = columns.shift_remove("shapeRefs") {
+                self.shapes(shapes, header);
+            }
             header.as_object_mut().unwrap().extend(columns);
-            world.publish_links(header);
             self.poses.resize(world.products(), [0.; 7]);
         }
         let mut payload = Vec::new();
@@ -204,144 +302,134 @@ impl Editor {
         payload
     }
 
-    // The layout fixes beam order. Mark payloads can change even when the
-    // distance and color stay constant, including when the last mark clears.
-    fn beams_changed(&mut self, world: &World, layout_changed: bool) -> bool {
-        let marked = world.beam_marks().next().is_some();
-        let mut beams = layout_changed || marked || self.marked_beams;
-        self.marked_beams = marked;
+    /// Send the shapes the page lacks. It keeps the shapes of products that left until they outnumber the live
+    /// ones, and then gets the table whole.
+    fn shapes(&mut self, now: Tags, header: &mut Value) {
+        let mut added = Tags::new();
+        for (key, shape) in &now {
+            if self.shapes.get(key) != Some(shape) {
+                added.insert(key.clone(), shape.clone());
+            }
+        }
+        let kept = self.shapes.len() + added.len();
+        if self.shapes.is_empty() || kept > now.len() * 2 + 64 {
+            header["shapeRefs"] = Value::Object(now.clone());
+            self.shapes = now;
+        } else if !added.is_empty() {
+            self.shapes.extend(added.clone());
+            header["shapeRefsNew"] = Value::Object(added);
+        }
+    }
+
+    /// Send the beamHits rows of the parts whose readings or marks changed. Marks can change while the distance
+    /// and color stay constant, including when the last mark clears.
+    fn beams(&mut self, world: &World, header: &mut Value, layout_changed: bool) {
+        let before = self.beams.len();
+        let mut moved: HashSet<&str> = HashSet::new();
         let mut n = 0;
-        for (_, _, distance, color, hit) in world.motion_beams() {
+        for (id, _, distance, color, hit) in world.motion_beams() {
             let reading = (distance, color, hit);
-            if let Some(old) = self.beams.get_mut(n) {
-                beams |= *old != reading;
-                *old = reading;
-            } else {
-                self.beams.push(reading);
-                beams = true;
+            match self.beams.get_mut(n) {
+                Some(last) if *last == reading => {}
+                Some(last) => {
+                    *last = reading;
+                    moved.insert(id);
+                }
+                None => self.beams.push(reading),
             }
             n += 1;
         }
-        beams |= self.beams.len() != n;
         self.beams.truncate(n);
-        beams
+        let marked: HashSet<String> = world.beam_marks().map(|(id, ..)| id.to_owned()).collect();
+        let last_marked = std::mem::replace(&mut self.marked, marked);
+        // Readings are compared by place. A layout can put another beam in a place.
+        let known = |rows: &Value| {
+            before == n
+                && (!layout_changed || world.motion_beams().all(|(id, name, ..)| rows[id].get(name).is_some()))
+        };
+        if !self.records.get("beamHits").is_some_and(known) {
+            return self.replace(header, "beamHits", beam_rows(world, |_| true));
+        }
+        let wanted = |id: &str| moved.contains(id) || self.marked.contains(id) || last_marked.contains(id);
+        if moved.is_empty() && self.marked.is_empty() && last_marked.is_empty() {
+            return;
+        }
+        let Value::Object(mut set) = beam_rows(world, wanted) else {
+            unreachable!("beam rows are an object")
+        };
+        let stored = self.records["beamHits"].as_object_mut().unwrap();
+        set.retain(|id, row| stored.get(id) != Some(row));
+        if !set.is_empty() {
+            stored.extend(set.clone());
+            header["recordPatches"]["beamHits"] = json!({"set": set, "drop": []});
+        }
     }
 
-    fn records(
-        &mut self,
-        world: &World,
-        drives: &[Drive],
-        header: &mut Value,
-        layout_changed: bool,
-    ) {
-        let speeds = std::mem::take(&mut self.drives_changed) || layout_changed;
-        let beams = self.beams_changed(world, layout_changed);
-        // Compare the borrowed machine tables before allocating any JSON.
-        // Most factories have many constant command and feedback columns.
-        const FIELDS: [&str; 6] = [
-            "joints",
-            "subPoses",
-            "lamps",
-            "displays",
-            "values",
-            "copySpeeds",
-        ];
-        fn columns(f: &crate::Frame) -> [&crate::frame::Fields; 6] {
-            [
-                &f.joints,
-                &f.sub_poses,
-                &f.lamps,
-                &f.displays,
-                &f.values,
-                &f.copy_speeds,
-            ]
-        }
+    /// Compare a column built whole with the page's, and send the difference.
+    fn replace(&mut self, header: &mut Value, field: &str, now: Value) {
+        let rows = now.as_object().unwrap();
+        let rows = rows.iter().map(|(id, row)| (id.as_str(), row));
+        update(&mut self.records, header, field, rows, |last, row| last == *row, |row| (*row).clone());
+    }
+
+    // Products come and go many times a second in a large line. A new layout of products says nothing about
+    // the parts, so each record column finds its own changes. An absent column retains its last snapshot.
+    fn records(&mut self, world: &World, drives: &[Drive], header: &mut Value, layout_changed: bool) {
         columns::tags(world, &mut self.records, header, self.tag_changes.as_mut());
-        let mut rebuild = [layout_changed; FIELDS.len()];
-        let mut counts = [0usize; FIELDS.len()];
-        if !layout_changed {
-            let before = FIELDS.map(|name| self.records[name].as_object().unwrap());
-            for (id, frame) in world.frames() {
-                for (i, row) in columns(frame).into_iter().enumerate() {
-                    if !rebuild[i] && !row.is_empty() {
-                        counts[i] += 1;
-                        rebuild[i] = before[i]
-                            .get(id)
-                            .and_then(Value::as_object)
-                            .is_none_or(|last| !last.iter().eq(row));
-                    }
-                }
-            }
-            for i in 0..FIELDS.len() {
-                rebuild[i] |= counts[i] != before[i].len();
-            }
-        }
-        // An absent column retains its last snapshot. An empty one clears it.
-        let mut next = Tags::new();
-        for (field, include) in FIELDS.into_iter().zip(rebuild).chain([
-            ("basePoses", true),
-            ("conveyorSpeeds", speeds),
-            ("conveyorMotion", speeds),
-            ("beamHits", beams),
-            ("marks", true),
-        ]) {
-            if include {
-                next.insert(field.into(), Value::Object(Tags::new()));
-            }
-        }
-        for ((id, frame), drive) in world.frames().zip(drives) {
-            for (i, row) in columns(frame).into_iter().enumerate() {
-                if rebuild[i] && !row.is_empty() {
-                    next[FIELDS[i]][id] = Value::Object(row.clone().into_iter().collect());
-                }
-            }
-            if let (Some(pos), Some(fwd)) = (frame.pos, frame.fwd) {
-                next["basePoses"][id] = json!({"pos":pos, "yaw": (-fwd[2]).atan2(fwd[0])});
-            }
-            if speeds && let Some(speed) = frame.speed {
-                next["conveyorSpeeds"][id] = speed.into();
-                next["conveyorMotion"][id] = json!({"time":drive.time, "travel":drive.travel,
-                    "distance":drive.distance, "reverse":drive.reverse});
-            }
-        }
-        if beams {
-            for (id, name, distance, color, hit) in world.motion_beams() {
-                next["beamHits"][id][name] = json!({"distance":distance, "color":color, "hit":hit});
-            }
-            for (id, name, marks) in world.beam_marks() {
-                next["beamHits"][id][name]["marks"] = Value::Object(marks.clone());
-            }
-        }
-        for (id, marks) in world.product_marks() {
-            next["marks"][id] = Value::Object(marks.clone());
-        }
-        for (key, value) in next {
-            let Some(before) = self.records.get_mut(&key) else {
-                header[key.as_str()] = value.clone();
-                self.records.insert(key, value);
-                continue;
-            };
-            if *before == value {
-                continue;
-            }
-            let mut set = Tags::new();
-            let old = before.as_object().unwrap();
-            let now = value.as_object().unwrap();
-            for (part, row) in now {
-                if old.get(part) != Some(row) {
-                    set.insert(part.clone(), row.clone());
-                }
-            }
-            let drop: Vec<_> = old.keys().filter(|part| !now.contains_key(*part)).collect();
-            let patch = &mut header["recordPatches"][key.as_str()];
-            patch["set"] = Value::Object(set);
-            patch["drop"] = Value::Array(
-                drop.into_iter()
-                    .map(|id| Value::String(id.clone()))
-                    .collect(),
+        for (i, field) in FIELDS.into_iter().enumerate() {
+            let rows = world
+                .frames()
+                .map(|(id, frame)| (id, columns(frame)[i]))
+                .filter(|(_, row)| !row.is_empty());
+            update(
+                &mut self.records,
+                header,
+                field,
+                rows,
+                |last, row| last.as_object().is_some_and(|last| last.iter().eq(row.iter())),
+                |row| Value::Object((*row).clone().into_iter().collect()),
             );
-            *before = value;
         }
+        let placed = world.frames().filter_map(|(id, frame)| Some((id, (frame.pos?, frame.fwd?))));
+        update(
+            &mut self.records,
+            header,
+            "basePoses",
+            placed,
+            |last, (pos, fwd)| {
+                last["yaw"].as_f64() == Some(yaw(*fwd)) && (0..3).all(|i| last["pos"][i].as_f64() == Some(pos[i]))
+            },
+            |(pos, fwd)| json!({"pos":pos, "yaw":yaw(*fwd)}),
+        );
+        let moving = world
+            .frames()
+            .zip(drives)
+            .filter_map(|((id, frame), drive)| Some((id, (frame.speed?, drive))));
+        let known = self.records.get("conveyorSpeeds").and_then(Value::as_object).map(Tags::len);
+        if std::mem::take(&mut self.drives_changed) || layout_changed || known != Some(moving.clone().count()) {
+            update(
+                &mut self.records,
+                header,
+                "conveyorSpeeds",
+                moving.clone(),
+                |last, (speed, _)| last.as_f64() == Some(*speed),
+                |(speed, _)| (*speed).into(),
+            );
+            update(
+                &mut self.records,
+                header,
+                "conveyorMotion",
+                moving,
+                |last, (_, drive)| drive.matches(last),
+                |(_, drive)| drive.row(),
+            );
+        }
+        self.beams(world, header, layout_changed);
+        let mut marks = Tags::new();
+        for (id, tags) in world.product_marks() {
+            marks.insert(id.to_owned(), Value::Object(tags.clone()));
+        }
+        self.replace(header, "marks", Value::Object(marks));
     }
 }
 
@@ -473,6 +561,130 @@ mod tests {
             );
             assert!(send(&world, 2).get("recordPatches").is_none());
         }
+    }
+
+    /// What the page holds once it has applied each sample's columns and patches.
+    fn apply(page: &mut Tags, header: &Value) {
+        for field in FIELDS
+            .into_iter()
+            .chain(["basePoses", "beamHits", "conveyorSpeeds", "conveyorMotion", "marks"])
+        {
+            if let Some(column) = header.get(field) {
+                page.insert(field.into(), column.clone());
+            }
+            let Some(patch) = header.pointer(&format!("/recordPatches/{field}")) else {
+                continue;
+            };
+            let column = page[field].as_object_mut().unwrap();
+            column.extend(patch["set"].as_object().unwrap().clone());
+            for id in patch["drop"].as_array().unwrap() {
+                column.shift_remove(id.as_str().unwrap());
+            }
+        }
+    }
+
+    /// The page must hold what a first sample would give it, whatever changed: products, parts or beams.
+    #[test]
+    fn a_new_product_sends_only_product_columns_and_the_page_stays_whole() {
+        let mut world = factory();
+        let mut idle = world.parts[0].clone();
+        idle.id = "idle".into();
+        idle.frame.lamps.insert("on".into(), true.into());
+        idle.frame.speed = Some(0.5);
+        idle.frame.pos = Some([1., 0., 2.]);
+        idle.frame.fwd = Some([0., 0., -1.]);
+        world.parts.push(idle);
+        let (mut page, mut live, mut shapes) = (Presentation::default(), Tags::new(), Tags::new());
+        let mut arrivals = 0;
+        for i in 0..200 {
+            world.commands.insert("run".into(), (i > 5).into());
+            let idle = &mut world.parts[1].frame;
+            match i {
+                20 => idle.lamps.insert("on".into(), false.into()).map(drop).unwrap(),
+                30 => idle.pos = Some([1., 0., 3.]),
+                90 => idle.speed = Some(-0.25),
+                100 => idle.lamps.clear(),
+                110 => idle.pos = None,
+                120 => idle.speed = None,
+                150 => idle.speed = Some(-0.25),
+                160 => {
+                    let mut copy = world.parts[0].clone();
+                    copy.id = "third".into();
+                    world.parts.insert(0, copy);
+                }
+                180 => world.parts.swap(0, 2),
+                190 => {
+                    world.parts.pop();
+                }
+                _ => {}
+            }
+            world.step().unwrap();
+            // A mark that changes while the reading stands, and then clears.
+            let marks = (40..50).contains(&i).then(|| Tags::from_iter([("lot".into(), json!(i / 5))]));
+            let feed = world.parts.iter_mut().find(|p| p.id == "feed").unwrap();
+            feed.sensors.set_marks(0, marks);
+            page.track(&world);
+            let mut header = json!({});
+            // An edit of the parts comes with a new layout.
+            let layout = world.layout_revision() as u32 + 1 + 1000 * ((i >= 160) as u32 + (i >= 180) as u32);
+            page.emit_records(&world, layout, &mut header);
+            apply(&mut live, &header);
+            let mut whole = json!({});
+            Editor::default().emit(&world, 1, &page.drives, &mut whole);
+            for (field, column) in &live {
+                assert_eq!(column, &whole[field.as_str()], "{field} at step {i}");
+            }
+            if let Some(Value::Object(table)) = header.get("shapeRefs") {
+                shapes = table.clone();
+            }
+            if let Some(Value::Object(added)) = header.get("shapeRefsNew") {
+                shapes.extend(added.clone());
+            }
+            for (key, shape) in whole["shapeRefs"].as_object().unwrap() {
+                assert_eq!(shapes.get(key), Some(shape));
+            }
+            if i > 0 && i < 160 && header.get("ids").is_some() {
+                arrivals += 1;
+                assert!(header.get("nativeBeams").is_none() && header.get("lamps").is_none());
+                for field in ["lamps", "basePoses", "conveyorSpeeds"] {
+                    assert!(header.pointer(&format!("/recordPatches/{field}")).is_none(), "{header}");
+                }
+            }
+            let patch = &header["recordPatches"];
+            match i {
+                40 => assert_eq!(patch["beamHits"]["set"]["feed"]["eye"]["marks"], json!({"lot": 8})),
+                90 => assert_eq!(patch["conveyorSpeeds"], json!({"set":{"idle":-0.25},"drop":[]})),
+                100 => assert_eq!(patch["lamps"], json!({"set":{},"drop":["idle"]})),
+                120 => assert_eq!(patch["conveyorMotion"]["drop"], json!(["idle"])),
+                _ => {}
+            }
+        }
+        assert!(arrivals >= 2, "{arrivals} arrivals");
+    }
+
+    #[test]
+    fn shapes_of_products_that_left_are_dropped_once_they_outnumber_the_live_ones() {
+        let mut editor = Editor::default();
+        let shape = |i: usize, size: usize| {
+            let mut table = Tags::new();
+            table.insert(format!("s{i}"), json!({"packageId":"box","params":{"length":size}}));
+            table
+        };
+        let mut whole = 0;
+        for i in 0..500 {
+            let mut header = json!({});
+            editor.shapes(shape(i, i), &mut header);
+            whole += usize::from(header.get("shapeRefs").is_some());
+            assert!(header.get("shapeRefs").is_some() != header.get("shapeRefsNew").is_some());
+            assert!(editor.shapes.len() <= 66);
+        }
+        assert!((2..=10).contains(&whole), "{whole}");
+        let mut header = json!({});
+        editor.shapes(shape(499, 499), &mut header);
+        assert_eq!(header, json!({}));
+        // One key can come back with other dimensions.
+        editor.shapes(shape(499, 7), &mut header);
+        assert_eq!(header["shapeRefsNew"]["s499"]["params"]["length"], 7);
     }
 
     #[test]

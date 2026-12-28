@@ -42,7 +42,6 @@ struct Browser {
     presentation: Presentation,
     revision: Option<u64>,
     layout: u32,
-    links: usize,
 }
 
 impl Output for Browser {
@@ -106,14 +105,12 @@ impl Output for Browser {
         if !ui {
             return Ok(None);
         }
-        let links = world.motion_links().map(|(_, poses)| poses.len()).sum();
-        if self.revision != Some(world.layout_revision()) || links != self.links {
+        if self.revision != Some(world.layout_revision()) {
             self.revision = Some(world.layout_revision());
             self.layout = self.layout.wrapping_add(1).max(1);
-            self.links = links;
         }
         let mut header = json!({ "count": world.products() });
-        let poses = self.presentation.emit(world, self.layout, &mut header);
+        let poses = self.presentation.emit_records(world, self.layout, &mut header);
         Ok(Some((header, poses)))
     }
 }

@@ -441,7 +441,7 @@ impl World {
         })
     }
 
-    pub fn frames(&self) -> impl ExactSizeIterator<Item = (&str, &Frame)> {
+    pub fn frames(&self) -> impl ExactSizeIterator<Item = (&str, &Frame)> + Clone {
         self.parts.iter().map(|p| (p.id.as_str(), &p.frame))
     }
 

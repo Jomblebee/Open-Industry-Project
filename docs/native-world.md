@@ -336,8 +336,11 @@ contact physics and the [shared feed controller](../engine/signals/src/builtin_f
 Each placement has a clock and random stream seeded from its resolved parameters.
 Boxes can cycle or shuffle palettes and typed marks together, vary yaw and sample
 new dimensions. The sampled dimensions follow the product through wrapping and
-splitting. Each published layout carries references for the sampled shapes
-still present in that layout.
+splitting.
+
+A new or removed product sends the product columns and any shape the page
+lacks. The page drops shapes no product uses once they outnumber the live
+ones. Machine and beam records are sent only where they changed.
 
 Set `cargoModel` to `"softParcel"` in an authored Box's parameters or in
 a Box spawner's `productSettings` JSON. Both use contact physics.
