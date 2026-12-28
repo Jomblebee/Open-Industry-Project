@@ -282,8 +282,9 @@ impl PanelPresenter {
         let thread_size = Arc::clone(&size);
 
         let wait = crate::ring::wake::Wait::new()?;
-        let wake = wait.commands.clone();
+        let wake = crate::ring::wake::Event::new(None)?;
         register_wake(hwnd, wake.clone());
+        let paint = wake.clone();
         let (stop, stop_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let thread = std::thread::Builder::new()
             .name("panel-present".into())
@@ -317,7 +318,7 @@ impl PanelPresenter {
                             let _ = tx.try_send(image.clone());
                         }
                     }
-                    match wait.receive(&stop_rx, Duration::from_millis(500), None) {
+                    match wait.receive(&stop_rx, Duration::from_millis(500), [Some(&paint), None]) {
                         Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     }

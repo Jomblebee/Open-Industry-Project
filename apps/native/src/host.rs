@@ -450,8 +450,16 @@ fn render(
         crate::ring::Ring::open(&motion)
             .and_then(|ring| Viewport::new(target.clone(), bench.as_deref(), software).map(|v| (v, ring)))
     };
+    // The overlay's paints have no job. Without their own event an idle scene
+    // would show them only when its wait ends, up to five seconds later.
     #[cfg(unix)]
-    crate::chromium::overlay_unix::register_wake(target.hwnd, wake.commands.clone());
+    let paint = Event::new(None).ok();
+    #[cfg(windows)]
+    let paint: Option<Event> = None;
+    #[cfg(unix)]
+    if let Some(paint) = &paint {
+        crate::chromium::overlay_unix::register_wake(target.hwnd, paint.clone());
+    }
     let mut viewport = open(true);
     let mut next = 1;
     // A synchronous pick can overtake a large asynchronous geometry upload
@@ -485,7 +493,10 @@ fn render(
         let signal = viewport.as_ref().ok().and_then(|(v, ring)| {
             (motion_wait.is_some() && v.wants_motion_signal(ring)).then_some(&ring.ready)
         });
-        let job = match wake.receive(&jobs, wait, signal) {
+        // A paint must not end the wait for a missing edit, which fails the
+        // edits behind it.
+        let paint = paint.as_ref().filter(|_| pending.is_empty());
+        let job = match wake.receive(&jobs, wait, [signal, paint]) {
             Ok(job) => job,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(_) => {
