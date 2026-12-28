@@ -178,8 +178,11 @@ impl Assembly {
         authored_specs: Option<&mut HashMap<String, Value>>,
     ) -> Option<()> {
         let id = part["id"].as_str()?;
-        let pose = Placement::new(part)?;
+        let mut pose = Placement::new(part)?;
         let world_guards = conveyor::world_guards(&recipe);
+        if world_guards {
+            pose = pose.level();
+        }
         let world_facets = conveyor::world_facets(&recipe);
         let rig = recipe["geometry"]["kind"] == "rig";
         configure(&mut recipe, part, self.filed.contains_key(id))?;

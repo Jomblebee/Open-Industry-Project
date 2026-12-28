@@ -127,6 +127,33 @@ test('native contact compiler assembles rotated stock parts without a scene work
       part('turntable-conveyor', 'turn', [0, .8, -7], Math.PI / 2),
       part('despawner', 'exit', [0, .8, -5], Math.PI / 2),
     ])
+    // A pitched or rolled conveyor. A drawn bed uses the heading alone, and a roller bed tilts its deck.
+    const tilted = (...args) => ({ ...part(...args), rotationX: -.07, rotationZ: .15 })
+    const conveyors = packages.filter(pkg => pkg.conveyor).map(pkg => pkg.id.slice(4))
+    assert.ok(conveyors.length >= 6)
+    await compare(conveyors.flatMap((name, i) => [
+      tilted(name, 'bed' + i, [8 * i - 24, .8, 0], .7),
+      part('box', 'load' + i, [8 * i - 24, 1.35, 0]),
+    ]))
+    await compare([
+      { ...part('roller-conveyor', 'main', [0, .8, 0]), rotationX: .05 },
+      { ...part('spur-conveyor', 'arm', [0, .8, 1.6], Math.PI / 2), rotationZ: .05 },
+      part('box', 'load', [-1, 1.35, 0]),
+    ], true)
+    const ride = (name, rotationZ, params, check) => compare([
+      { ...part(name, 'bed', [0, .8, 0], 0, { speed: .5, ...params }), rotationZ },
+      part('box', 'load', [0, 1.1, 0]),
+    ], false, undefined, world => check(Array.from(world.frame().positions)))
+    // Three seconds at 0.5 m/s, less the short drop onto the bed.
+    await ride('belt-conveyor', .1, { segments: [[6, 0]] }, ([x, y]) => {
+      assert.ok(x > 1.2 && x < 1.55, 'The belt carries the box at its speed: ' + x)
+      assert.ok(Math.abs(y - 1) < .01, 'The belt runs level: ' + y)
+    })
+    await ride('roller-conveyor', .1, { length: 6 }, ([x, y]) => {
+      assert.ok(x > 1.1 && x < 1.55, 'The rollers carry the box up the slope: ' + x)
+      // The box center is half its 0.4 m height above the deck, square to it.
+      assert.ok(Math.abs(y - (.8 + x * Math.tan(.1) + .2 / Math.cos(.1))) < .015, 'The box climbs at the angle of the deck: ' + y)
+    })
     await compare(packages.map((pkg, i) => part(pkg.id.slice(4), 'station' + i,
       [8 * (i % 6) - 20, .8, 8 * Math.floor(i / 6) - 20])))
   } finally { await vite.close() }

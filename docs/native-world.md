@@ -287,8 +287,10 @@ case outside the supporting deck select contact physics.
 [The contact compiler](../engine/world/src/contact_scene.rs) places verified
 stock definitions in authored order. It transforms the local collision bodies,
 beams, zones, mount points, drives and cargo, remaps body and facet indices,
-and connects adjacent decks through the shared seam resolver. It accepts yaw
-and translation, the catalog geometry and supported parameter and tag changes.
+and connects adjacent decks through the shared seam resolver. It accepts any
+placement, the catalog geometry and supported parameter and tag changes. A
+pitched or rolled conveyor keeps level joins. A drawn bed (belt, curve or spur)
+runs level, and a rig bed such as the roller conveyor tilts its deck.
 The contact compiler defers to the shared planner if all parts could run on
 the guided solver but its direct binding was inconclusive.
 If a new layout cannot be bound, the [diagnostic pass](../engine/world/src/contact_scene/diagnose.rs)

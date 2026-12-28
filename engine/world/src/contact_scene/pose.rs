@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 pub(crate) struct Placement {
     origin: [f64; 3],
+    yaw: f64,
     c: f64,
     s: f64,
     quat: [f64; 4],
@@ -99,6 +100,7 @@ impl Placement {
         };
         Some(Self {
             origin,
+            yaw,
             c: libm::cos(yaw),
             s: libm::sin(yaw),
             quat,
@@ -106,11 +108,30 @@ impl Placement {
         })
     }
 
-    pub fn direction(&self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+    /// The heading alone. A drawn conveyor and every conveyor's joins are
+    /// worked out level, whatever the part's pitch and roll.
+    pub fn level(self) -> Self {
+        Self {
+            quat: [
+                0.0,
+                libm::sin(self.yaw / 2.0),
+                0.0,
+                libm::cos(self.yaw / 2.0),
+            ],
+            tilted: false,
+            ..self
+        }
+    }
+
+    fn heading(&self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        [self.c * x + self.s * z, y, self.c * z - self.s * x]
+    }
+
+    pub fn direction(&self, v: [f64; 3]) -> [f64; 3] {
         if self.tilted {
-            q_apply(self.quat, [x, y, z])
+            q_apply(self.quat, v)
         } else {
-            [self.c * x + self.s * z, y, self.c * z - self.s * x]
+            self.heading(v)
         }
     }
 
@@ -203,15 +224,12 @@ impl Placement {
     }
 
     pub fn ends(&self, index: usize, data: &mut Vec<f64>, ends: &Value) -> Option<()> {
-        let list = ends.as_array()?;
-        if self.tilted && !list.is_empty() {
-            return None;
-        }
-        for end in list {
+        for end in ends.as_array()? {
             let [x, y, z, u, v] = numbers(end)?;
-            let [dx, _, dz] = self.direction([u, 0., v]);
+            let [dx, _, dz] = self.heading([u, 0., v]);
+            let at = self.heading([x, y, z]);
             data.push(index as f64);
-            data.extend(self.point([x, y, z]));
+            data.extend((0..3).map(|i| at[i] + self.origin[i]));
             data.extend([dx, dz]);
         }
         Some(())
@@ -220,12 +238,11 @@ impl Placement {
     pub fn device(&self, row: &mut Value) -> Option<()> {
         // The device heading is planar. Its rig rotation and beam origins
         // still include the placement's pitch and roll.
-        let heading = |[x, y, z]: [f64; 3]| [self.c * x + self.s * z, y, self.c * z - self.s * x];
         row["pos"] = json!(self.point(numbers(&row["pos"])?));
-        row["fwd"] = json!(heading(numbers(&row["fwd"])?));
+        row["fwd"] = json!(self.heading(numbers(&row["fwd"])?));
         if let Some(rig) = row.get_mut("rig") {
             rig["pos"] = json!(self.point(numbers(&rig["pos"])?));
-            rig["fwd"] = json!(heading(numbers(&rig["fwd"])?));
+            rig["fwd"] = json!(self.heading(numbers(&rig["fwd"])?));
             rig["rotation"] = json!(self.rotation(numbers(&rig["rotation"])?));
         }
         if let Some(beams) = row.get_mut("beams").and_then(Value::as_array_mut) {
