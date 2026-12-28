@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BoxFrame } from '../core/frame'
 import { nativeLiveOf, nativePublicationOf, PoseCursor } from '../core/cargoChanges'
 import { PARCEL_VERTICES } from '../core/parcelMesh'
-import type { SceneJSON } from '../core/types'
+import { SCENE_VERSION, type SceneJSON } from '../core/types'
 import type { PartPackage } from '../core/parts/partPackage'
 import { defaultBuilding } from '../core/scene/scene'
 import { keySetOf, watchNameOf } from '../core/watchKeys'
@@ -64,6 +64,25 @@ const film = { anchor: 1, id: 'film', min: [0, 0, 0] as [number, number, number]
 
 describe('SimClient frame wire', () => {
   afterEach(() => vi.unstubAllGlobals())
+
+  it('sends the whole move when a drag ends where its last preview was', async () => {
+    const { client } = await makeClient()
+    const row = (x: number) => ({ type: 'part' as const, id: 'belt', packageId: 'local.belt', position: [x, 0, 0] as [number, number, number], rotationY: 0, params: {} })
+    const at = (x: number): SceneJSON => ({ version: SCENE_VERSION, parts: [row(x)] })
+    client.start(at(0))
+    const sent = FakeWorker.last!.messages
+    client.update(at(1), false, true)
+    const last = at(2)
+    client.update(last, false, true)
+    expect(sent.at(-1)).toEqual({ type: 'updatePatch', changes: [[0, last.parts[0]]], preview: true })
+    client.settle()
+    expect(sent.at(-1)).toEqual({ type: 'updatePatch', changes: [[0, last.parts[0]]] })
+    const count = sent.length
+    client.settle()
+    client.update(last)
+    expect(sent.length).toBe(count)
+    client.stop()
+  })
 
   it.each([false, true])('uses Rust with zero devices and leaves controller modules on the script host (%#)', async (building) => {
     vi.stubGlobal('location', { search: '' })

@@ -11,6 +11,15 @@ pub(super) struct Body {
 }
 
 impl Body {
+    pub(super) fn solid(pieces: usize, words: Vec<u32>) -> Self {
+        Self {
+            pieces,
+            parcel: None,
+            bag: false,
+            words,
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if self.pieces > self.words.len() / 13 {
             return Err("invalid collision geometry".into());
@@ -26,6 +35,23 @@ impl Body {
             return Err("Invalid bag length".into());
         }
         Ok(())
+    }
+
+    // A single level belt is a fixed box offset along local X. Its collider
+    // extends half the belt thickness past the conveying surface at each end.
+    pub(super) fn belt_span(&self) -> Option<[f64; 2]> {
+        if self.pieces != 1 || self.words.len() != 25 {
+            return None;
+        }
+        let words: &[f32] = bytemuck::cast_slice(&self.words);
+        let face = &words[12..];
+        if words[7] != 0. || face[8] != 0. || face[2..7] != [0., 0., 0., 0., 1.] {
+            return None;
+        }
+        let [hx, hy, hz] = [face[9], face[10], face[11]];
+        let half = hx - hy;
+        (half > 0. && (face[0] - half).abs() < 1e-5 && (face[1] + hy).abs() < 1e-5)
+            .then_some([2. * f64::from(half), f64::from(hz)])
     }
 
     pub(super) fn create(&self, world: usize) -> u32 {
@@ -69,22 +95,8 @@ impl Layout {
         }
     }
 
-    // A single level belt is a fixed box offset along local X. Its collider
-    // extends half the belt thickness past the conveying surface at each end.
     pub(super) fn belt_span(&self, id: u32) -> Option<[f64; 2]> {
-        let body = self.bodies.get(id.checked_sub(1)? as usize)?;
-        if body.pieces != 1 || body.words.len() != 25 {
-            return None;
-        }
-        let words: &[f32] = bytemuck::cast_slice(&body.words);
-        let face = &words[12..];
-        if words[7] != 0. || face[8] != 0. || face[2..7] != [0., 0., 0., 0., 1.] {
-            return None;
-        }
-        let [hx, hy, hz] = [face[9], face[10], face[11]];
-        let half = hx - hy;
-        (half > 0. && (face[0] - half).abs() < 1e-5 && (face[1] + hy).abs() < 1e-5)
-            .then_some([2. * f64::from(half), f64::from(hz)])
+        self.bodies.get(id.checked_sub(1)? as usize)?.belt_span()
     }
 
     pub fn load(&self) -> Result<Contact, String> {

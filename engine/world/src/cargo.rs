@@ -11,7 +11,10 @@ use serde::Deserialize;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 mod grips;
 pub(crate) use grips::GripPort;
@@ -774,6 +777,46 @@ impl Cargo {
         Spec::deserialize(v)
             .map(Arc::new)
             .map_err(|e| format!("Invalid cargo spec: {e}"))
+    }
+
+    /// Take the bindings of new and changed parts. A steady feed keeps its rhythm.
+    pub(crate) fn exchange(
+        &mut self,
+        fresh: Self,
+        changed: &HashSet<String>,
+        steady: &HashSet<String>,
+    ) {
+        self.feeds.retain(|feed| {
+            let id = &feed.source.id;
+            !changed.contains(id) || fresh.feed_rows.contains_key(id)
+        });
+        for mut feed in fresh.feeds {
+            let id = &feed.source.id;
+            if let Some(old) = self.feeds.iter_mut().find(|old| old.source.id == *id) {
+                if steady.contains(id) {
+                    feed.clock = old.clock;
+                    feed.used = old.used;
+                }
+                *old = feed;
+            } else {
+                self.feeds.push(feed);
+            }
+        }
+        self.feed_rows = self
+            .feeds
+            .iter()
+            .enumerate()
+            .map(|(i, feed)| (feed.source.id.clone(), i))
+            .collect();
+        self.dispensers.retain(|id, _| !changed.contains(id));
+        self.dispensers.extend(fresh.dispensers);
+        self.changes.retain(|id, _| !changed.contains(id));
+        self.changes.extend(fresh.changes);
+        self.wrappers.retain(|id, _| !changed.contains(id));
+        self.wrappers.extend(fresh.wrappers);
+        self.hands.exchange(fresh.hands, changed);
+        self.shape_refs.extend(fresh.shape_refs);
+        self.load_types.extend(fresh.load_types);
     }
 
     pub(crate) fn restore_feed(

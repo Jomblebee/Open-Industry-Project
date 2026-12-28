@@ -3,6 +3,13 @@
 use crate::{Behavior, Part, PartLayout};
 
 impl Part {
+    /// The belt slots this part writes.
+    pub(crate) fn slots(&self) -> Vec<usize> {
+        let drive = self.drive.iter().flat_map(|drive| drive.slots());
+        let rows = self.rig.iter().flat_map(|rig| rig.belt_slots());
+        drive.chain(rows).collect()
+    }
+
     pub(crate) fn transfer_from(
         &mut self,
         old: &mut Part,

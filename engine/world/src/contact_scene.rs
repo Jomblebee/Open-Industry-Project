@@ -7,6 +7,7 @@ mod diagnose;
 pub(super) use diagnose::diagnose;
 mod edit;
 pub(crate) mod feed;
+mod swap;
 pub(crate) use feed::{added as added_feed_setting, seed as feed_seed};
 mod motion;
 pub(crate) use motion::{jobs as robot_jobs, pattern as robot_pattern};
@@ -20,6 +21,7 @@ pub use edit::SceneEdits;
 pub(crate) use pose::Placement;
 pub(super) use pose::beam_direction;
 use serde_json::{Value, json};
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 pub(crate) use stock::products::recipe as product_recipe;
 
@@ -397,11 +399,14 @@ impl<'a> PlacementRow<'a> {
 }
 
 // Preserve placement order even when a shell separates two stock devices.
-fn placements<'a>(scene: &'a Value, templates: &'a [Value]) -> Option<Vec<PlacementRow<'a>>> {
+fn placements<'a, T: Borrow<Value>>(
+    scene: &'a Value,
+    templates: &'a [T],
+) -> Option<Vec<PlacementRow<'a>>> {
     let mut catalog = HashMap::new();
     for pkg in scene["packages"].as_array()? {
         let key = pkg["id"].as_str()?;
-        let recipe = templates.iter().find(|row| {
+        let recipe = templates.iter().map(T::borrow).find(|row| {
             row["id"] == key && row["signature"].is_string() && row["signature"] == pkg["signature"]
         })?;
         if catalog.insert(key, recipe).is_some() {
@@ -446,13 +451,18 @@ fn placements<'a>(scene: &'a Value, templates: &'a [Value]) -> Option<Vec<Placem
 }
 
 /// The scene's own copy of a package, by the identity it was saved with.
-fn package_row<'a>(scene: &Value, templates: &'a [Value], id: &str) -> Option<&'a Value> {
+fn package_row<'a, T: Borrow<Value>>(
+    scene: &Value,
+    templates: &'a [T],
+    id: &str,
+) -> Option<&'a Value> {
     let pkg = scene["packages"]
         .as_array()?
         .iter()
         .find(|p| p["id"] == id)?;
     templates
         .iter()
+        .map(T::borrow)
         .find(|row| row["id"] == id && row["signature"] == pkg["signature"])
 }
 
@@ -476,8 +486,8 @@ pub(crate) fn compile_for_transfer(
     )
 }
 
-pub(crate) fn transfer_layout(
-    templates: &[Value],
+pub(crate) fn transfer_layout<T: Borrow<Value>>(
+    templates: &[T],
     scene: &Value,
     hz: u32,
     skip_stock: &HashSet<String>,
@@ -486,7 +496,7 @@ pub(crate) fn transfer_layout(
         return None;
     }
     let parts = placements(scene, templates)?;
-    let mut assembly = Assembly::new(templates.first()?)?.index_stock(scene, &parts)?;
+    let mut assembly = Assembly::new(templates.first()?.borrow())?.index_stock(scene, &parts)?;
     let cuts =
         crate::project::rig::structure::resolve(parts.iter().filter_map(PlacementRow::package))?;
     let mut authored_specs = HashMap::new();

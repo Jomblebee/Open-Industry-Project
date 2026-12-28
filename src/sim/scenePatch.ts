@@ -44,6 +44,20 @@ export function scenePatch(prev: SceneJSON, next: SceneJSON): ScenePatch | null 
   return patch
 }
 
+/**
+ * The patch to `next` for a worker that may have ignored the previews of a gesture. It holds every part that
+ * differs from the scene before the gesture, and every part that differs from the last preview.
+ */
+export function gesturePatch(settled: SceneJSON, sent: SceneJSON, next: SceneJSON): ScenePatch | null {
+  const patch = scenePatch(sent, next)
+  if (settled === sent || !patch) return patch
+  const whole = scenePatch(settled, next)
+  if (!whole) return null
+  const rows = new Map([...whole.changes, ...patch.changes])
+  const packages = patch.packages ?? whole.packages
+  return { changes: [...rows].sort(([a], [b]) => a - b), ...(packages && { packages }) }
+}
+
 /** `base` with `patch` applied - a fresh scene, sharing every untouched part object with `base`. */
 export function applyScenePatch(base: SceneJSON, patch: ScenePatch): SceneJSON {
   const parts = base.parts.slice()

@@ -540,8 +540,18 @@ For contact scenes assembled from stock definitions, [live edits](../engine/worl
 validate changes to barriers, platforms, sensors, operator devices, blade stops,
 safety gates, diverters, vision cameras and despawners before
 replacing affected bodies. The old and new bounds wake nearby cargo. Existing
-cargo and PLC instances remain in place. Guided lines can transfer to full contacts within Rust. Other structural
-edits and package replacements can require the script host.
+cargo and PLC instances remain in place. Guided lines can transfer to full contacts within Rust.
+
+Adding, deleting, moving or resizing any other machine is a [swap](../engine/world/src/contact_scene/swap.rs).
+Rust compiles the layout before and after the edit, compares them part by part and replaces only the parts that
+differ, which includes a neighbor whose guards changed. Everything else keeps its bodies, cargo and controller
+state. A machine that is still there keeps its motor speed, encoder count and feed rhythm where the two layouts
+agree, and starts fresh where they do not. A machine that is rebuilt or deleted lets go of what it holds.
+Compiling the layout pauses the run for a moment on a large line, so a drag is sent as a preview. The world
+applies a preview it can take in place and skips the rest, and the release sends everything the drag changed.
+
+The script host is still needed to add or remove a stacked load, to change a part with a stocked magazine, to edit a line that Rust cannot compile by
+itself, to change a part whose script was reloaded in this run, and for package replacements.
 When an operation requires that host during a Rust run, the proxy pauses
 at a step boundary and sends the ordered inputs to the shared worker.
 The worker restores breakpoint settings at their original steps and samples

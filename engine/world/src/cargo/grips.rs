@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 
 const EMPTY: (bool, f64) = (false, f64::NAN);
 
@@ -75,6 +76,29 @@ impl Hands {
     fn forget(&mut self, slot: usize) {
         let binding = std::mem::replace(&mut self.owners[slot], usize::MAX);
         self.bindings[binding].slot = 0;
+    }
+
+    /// Give these parts the volumes of `fresh`. A kept index keeps the table short.
+    pub(super) fn exchange(&mut self, fresh: Self, changed: &HashSet<String>) {
+        let mut old: HashMap<_, _> = changed
+            .iter()
+            .filter_map(|id| self.names.remove_entry(id))
+            .collect();
+        for grip in fresh.volumes {
+            let kept = old
+                .get_mut(&grip.id)
+                .and_then(|links| links.remove(&grip.name));
+            let links = self.names.entry(grip.id.clone()).or_default();
+            // The first volume of a link holds its cargo, as in `new`.
+            if links.contains_key(&grip.name) {
+                continue;
+            }
+            links.insert(grip.name.clone(), kept.unwrap_or(self.volumes.len()));
+            match kept {
+                Some(index) => self.volumes[index] = grip,
+                None => self.volumes.push(grip),
+            }
+        }
     }
 
     pub(super) fn has_part(&self, id: &str) -> bool {
@@ -337,6 +361,22 @@ impl Cargo {
             hold(self.world, &mut self.boxes, id as u32, Holder::Grip, true)?;
         }
         self.grip_revision += 1;
+        Ok(())
+    }
+
+    /// Release what these parts hold.
+    pub(crate) fn let_go(&mut self, parts: &HashSet<String>) -> Result<(), String> {
+        let mut slots: Vec<_> = self
+            .boxes
+            .iter()
+            .map(|item| item.grip_slot)
+            .filter(|&slot| self.hands.part(slot).is_some_and(|id| parts.contains(id)))
+            .collect();
+        slots.sort_unstable();
+        slots.dedup();
+        for slot in slots {
+            self.release_grip(slot, false)?;
+        }
         Ok(())
     }
 

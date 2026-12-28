@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { SCENE_VERSION } from '../core/types'
 import type { PartInstance, SceneJSON } from '../core/types'
 import type { PartPackage } from '../core/parts/partPackage'
-import { applyScenePatch, scenePatch } from './scenePatch'
+import { applyScenePatch, gesturePatch, scenePatch } from './scenePatch'
 import { PACKAGE_FORMAT } from '../core/parts/partPackage'
 
 function part(id: string, x = 0): PartInstance {
@@ -52,6 +52,17 @@ describe('scenePatch', () => {
     expect(scenePatch(scene([a]), scene([a, b]))).toBeNull()
     expect(scenePatch(scene([a, b]), scene([a]))).toBeNull()
     expect(scenePatch(scene([a, b]), scene([b, a]))).toBeNull()
+  })
+
+  it('ends a gesture with every part it changed, also one it put back', () => {
+    const [a, b, c] = [part('a'), part('b'), part('c')]
+    const before = scene([a, b, c])
+    const preview = scene([part('a', 1), part('b', 1), c])
+    const end = scene([a, preview.parts[1]!, c])
+    // `a` may have been applied at 1 and `b` may have been skipped, so both are sent
+    expect(gesturePatch(before, preview, end)!.changes).toEqual([[0, a], [1, end.parts[1]]])
+    // a duplicate that was cancelled: only the whole scene removes the copy a preview may have added
+    expect(gesturePatch(before, scene([a, b, c, part('d')]), before)).toBeNull()
   })
 
   it('treats an absent and an empty package list as the same', () => {

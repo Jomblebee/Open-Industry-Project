@@ -162,9 +162,8 @@ test('native conveyor placement and parameter edits agree with the browser solve
         for (let s = 0; s < msg.hz * 2; s++) engine.step()
         worker.send({ type: 'step', steps: msg.hz * 2, seq: 1 })
         await worker.receive('stepped')
-        const unsupported = structuredClone(project.scene)
-        unsupported.parts.find(p => p.id === 'belt').params.speed = 0.5
-        worker.send({ type: 'update', scene: unsupported, nativeSignatures: msg.scene.packages })
+        // A library refresh replaces part definitions, which needs the other host.
+        worker.send({ type: 'update', scene: project.scene, syncPackages: true, nativeSignatures: msg.scene.packages })
         await worker.receive('requiresHost')
         worker.send({ type: 'handoff', seq: 2 })
         const reply = await worker.receive('runLog')

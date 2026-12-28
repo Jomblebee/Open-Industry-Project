@@ -594,6 +594,7 @@ impl<P: Output> Run<P> {
                 self.motion.stop();
                 let mut msg = msg;
                 let full = msg["type"] == "update";
+                let preview = msg["preview"] == true;
                 let catalog = self.motion.catalog();
                 let accepted = if let Some(edits) = &mut self.edits {
                     if let Some(prepared) = edits.prepare_apply(&self.world, &msg, catalog)? {
@@ -628,7 +629,15 @@ impl<P: Output> Run<P> {
                             .iter()
                             .all(|id| self.world.has_live_product(id))
                 };
-                msg.as_object_mut().unwrap().remove("nativeSignatures");
+                let fields = msg.as_object_mut().unwrap();
+                fields.remove("nativeSignatures");
+                fields.remove("preview");
+                // The page counts each message as a scene change, also one that waits
+                // for the end of the gesture.
+                if !accepted && preview {
+                    self.scene_revision = self.scene_revision.wrapping_add(1);
+                    return schedule(Command::Dirty, 0., 0., 0., self);
+                }
                 if !accepted {
                     self.queued.push(msg);
                     return self.transfer();

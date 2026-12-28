@@ -1,21 +1,29 @@
 //! Live edits reuse the running solver, controller and product ownership.
 //! Validate every changed definition before removing the first old body.
 use super::building::{Building, extent};
+use super::swap::{Compiled, Swap};
 use super::{Assembly, HashMap, HashSet, Value, conveyor};
 use crate::cargo::{Holder, Placement};
 use crate::project::rig::structure;
 use crate::{Behavior, Device, Part, World, bridge, read, scratch};
 use oip_cargo_geometry::host::{Group, Session, wake_bounds, wake_contacts};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Keyframes hold many copies. Definitions are shared until an edit changes them.
 #[derive(Clone)]
 pub struct SceneEdits {
-    scene: Arc<Vec<Value>>,
-    signatures: Arc<HashMap<String, Value>>,
-    bodies: HashMap<String, Vec<u32>>,
-    catalog: Arc<HashMap<String, Value>>,
+    pub(super) scene: Arc<Vec<Value>>,
+    pub(super) signatures: Arc<HashMap<String, Value>>,
+    pub(super) bodies: HashMap<String, Vec<u32>>,
+    pub(super) catalog: Arc<HashMap<String, Value>>,
+    /// The template that holds the ground slab.
+    pub(super) ground: Option<String>,
+    /// The layout after the last swap, until an edit in place changes it.
+    pub(super) compiled: Option<Arc<Compiled>>,
+    /// Belt slots of machines that left.
+    pub(super) free: BTreeSet<usize>,
     sources: Value,
     floor: u32,
     slab: Option<[u32; 25]>,
@@ -68,7 +76,15 @@ fn scripted(row: &Value) -> bool {
     row["declaration"].is_object() && !row["declaration"]["controller"].is_object()
 }
 
-pub(crate) struct PreparedEdit {
+/// Values by package id.
+type Rows = HashMap<String, Value>;
+
+pub(crate) enum PreparedEdit {
+    InPlace(Box<InPlace>),
+    Swap(Box<Swap>),
+}
+
+pub(crate) struct InPlace {
     slab: Option<[u32; 25]>,
     removed: HashSet<String>,
     replacements: Vec<Replacement>,
@@ -114,11 +130,11 @@ fn supported(row: &Value) -> bool {
     ) && row["type"] == "part"
 }
 
-fn decoration(row: &Value) -> bool {
+pub(super) fn decoration(row: &Value) -> bool {
     matches!(row["type"].as_str(), Some("annotation" | "group"))
 }
 
-fn passive(recipe: &Value) -> bool {
+pub(super) fn passive(recipe: &Value) -> bool {
     recipe["cargo"]["stock"]
         .as_array()
         .is_some_and(|items| items.len() == 1 && items[0]["spec"]["owned"] == false)
@@ -126,7 +142,7 @@ fn passive(recipe: &Value) -> bool {
 
 /// A guided transfer materializes the same live rows in the same order.
 /// Ambiguous ownership, attachments and assembly changes need a full reconciliation.
-fn discard_rows(world: &World, owners: &HashSet<&str>) -> Option<Vec<usize>> {
+pub(super) fn discard_rows(world: &World, owners: &HashSet<&str>) -> Option<Vec<usize>> {
     if owners.is_empty() {
         return Some(Vec::new());
     }
@@ -166,7 +182,7 @@ fn discard_rows(world: &World, owners: &HashSet<&str>) -> Option<Vec<usize>> {
 }
 
 /// A tree edit alone must preserve live motors, cargo and PLC feedback.
-fn same_binding(old: &Value, new: &Value) -> bool {
+pub(super) fn same_binding(old: &Value, new: &Value) -> bool {
     if old == new || (decoration(old) && decoration(new)) {
         return true;
     }
@@ -213,6 +229,9 @@ impl SceneEdits {
             bodies,
             signatures: Arc::new(signatures),
             catalog: Arc::default(),
+            ground: None,
+            compiled: None,
+            free: BTreeSet::new(),
             sources: if let Some(sources) = scene.get("sources") {
                 serde_json::json!({"sources":sources,"packages":scene["packages"]})
             } else {
@@ -225,7 +244,7 @@ impl SceneEdits {
         &self.scene
     }
 
-    fn lookup<'a>(
+    pub(super) fn lookup<'a>(
         &'a self,
         recipes: &'a HashMap<String, Value>,
         part: &Value,
@@ -304,7 +323,7 @@ impl SceneEdits {
         }
     }
 
-    fn product(
+    pub(super) fn product(
         &self,
         recipes: &HashMap<String, Value>,
         part: &Value,
@@ -531,6 +550,8 @@ impl SceneEdits {
         Ok(true)
     }
 
+    /// None when this edit needs the other host. A preview belongs to a gesture
+    /// that has not ended, so it only takes the edits that cost next to nothing.
     pub(crate) fn prepare_apply(
         &mut self,
         world: &World,
@@ -540,6 +561,28 @@ impl SceneEdits {
         if edit["syncPackages"] == true {
             return Ok(None);
         }
+        let Some((signatures, recipes)) = self.definitions(edit, catalog)? else {
+            return Ok(None);
+        };
+        if let Some(prepared) =
+            self.prepare_in_place(world, edit, signatures.clone(), recipes.clone())?
+        {
+            return Ok(Some(PreparedEdit::InPlace(Box::new(prepared))));
+        }
+        if edit["preview"] == true {
+            return Ok(None);
+        }
+        Ok(self
+            .prepare_swap(world, edit, signatures, recipes)
+            .map(|swap| PreparedEdit::Swap(Box::new(swap))))
+    }
+
+    /// The signatures and recipes this edit can place, with the ones it brings.
+    fn definitions(
+        &mut self,
+        edit: &Value,
+        catalog: &[u8],
+    ) -> Result<Option<(Rows, Rows)>, String> {
         let mut signatures = (*self.signatures).clone();
         if let Some(rows) = edit["nativeSignatures"].as_array() {
             for pkg in rows {
@@ -563,6 +606,9 @@ impl SceneEdits {
                 &source["binding"]["catalog"]["contact"][0]["layout"]["bodies"][0]["words"],
             )
             .ok();
+            self.ground = source["binding"]["catalog"]["contact"][0]["id"]
+                .as_str()
+                .map(str::to_owned);
             let templates = Arc::make_mut(&mut self.catalog);
             for row in source["binding"]["catalog"]["contact"]
                 .as_array_mut()
@@ -624,6 +670,16 @@ impl SceneEdits {
                 }
             }
         }
+        Ok(Some((signatures, recipes)))
+    }
+
+    fn prepare_in_place(
+        &self,
+        world: &World,
+        edit: &Value,
+        signatures: HashMap<String, Value>,
+        recipes: HashMap<String, Value>,
+    ) -> Result<Option<InPlace>, String> {
         let mut removed = HashSet::new();
         let mut previous = HashMap::new();
         let mut gone = HashSet::new();
@@ -842,18 +898,10 @@ impl SceneEdits {
                 return Ok(None);
             }
         }
-        if !additions.is_empty() {
-            let spawned = world.guided.as_ref().map_or_else(
-                || bridge::cargo_spawned(world.contact_id()),
-                |g| g.production().0,
-            );
-            if additions.len() > (u32::MAX - spawned) as usize
-                || !Placement::validate_batch(&additions)
-            {
-                return Ok(None);
-            }
+        if !self.room(world, &additions) {
+            return Ok(None);
         }
-        Ok(Some(PreparedEdit {
+        Ok(Some(InPlace {
             slab,
             removed,
             replacements,
@@ -869,13 +917,94 @@ impl SceneEdits {
         }))
     }
 
+    /// Whether the products can be placed and numbered.
+    pub(super) fn room(&self, world: &World, additions: &[Placement]) -> bool {
+        if additions.is_empty() {
+            return true;
+        }
+        let spawned = world.guided.as_ref().map_or_else(
+            || bridge::cargo_spawned(world.contact_id()),
+            |g| g.production().0,
+        );
+        additions.len() <= (u32::MAX - spawned) as usize && Placement::validate_batch(additions)
+    }
+
+    pub(super) fn discard(
+        &mut self,
+        world: &mut World,
+        handle: usize,
+        rows: &[usize],
+        areas: &mut Vec<f64>,
+    ) -> Result<(), String> {
+        for &row in rows {
+            let item = &world.cargo.boxes[row];
+            bounds(handle, item.body, areas);
+            if let Some(owner) = &item.spec.part_id {
+                self.bodies.remove(owner);
+            }
+        }
+        world.cargo.remove_placed(rows)
+    }
+
+    pub(super) fn stock(
+        &mut self,
+        world: &mut World,
+        handle: usize,
+        additions: Vec<Placement>,
+    ) -> Result<(), String> {
+        if additions.is_empty() {
+            return Ok(());
+        }
+        let mut areas = Vec::new();
+        let step = world.steps();
+        for placement in additions {
+            let body = world.cargo.add_placed(placement, step)?;
+            bounds(handle, body, &mut areas);
+        }
+        world.cargo.sample()?;
+        wake(world, handle, areas);
+        Ok(())
+    }
+
+    /// The floor is independent of wall ids. Replace it last and wake all
+    /// loads, including ones outside the old footprint.
+    pub(super) fn replace_floor(
+        &mut self,
+        world: &mut World,
+        handle: usize,
+        slab: &crate::layout::Body,
+    ) -> Result<(), String> {
+        if !bridge::remove_body(handle, self.floor) {
+            return Err("Missing ground slab".into());
+        }
+        world.cargo.solids.remove(&self.floor);
+        self.floor = slab.create(handle);
+        if self.floor == 0 {
+            return Err("Cannot allocate ground slab".into());
+        }
+        bridge::floor_body(handle, self.floor);
+        world.cargo.solids.insert(self.floor, "floor".into());
+        for load in &world.cargo.boxes {
+            bridge::change(handle, load.body, 0, 0.);
+        }
+        Ok(())
+    }
+
     pub(crate) fn commit_apply(
         &mut self,
         world: &mut World,
         prepared: PreparedEdit,
     ) -> Result<(), String> {
+        match prepared {
+            PreparedEdit::InPlace(edit) => self.commit_in_place(world, *edit),
+            PreparedEdit::Swap(swap) => self.commit_swap(world, *swap),
+        }
+    }
+
+    fn commit_in_place(&mut self, world: &mut World, prepared: InPlace) -> Result<(), String> {
+        self.compiled = None;
         let handle = world.contact.as_ref().ok_or("Missing contact layout")?.0;
-        let PreparedEdit {
+        let InPlace {
             slab,
             removed,
             replacements,
@@ -914,22 +1043,8 @@ impl SceneEdits {
         }
         let mut areas = Vec::new();
         if !discard.is_empty() || !additions.is_empty() {
-            for &row in &discard {
-                let item = &world.cargo.boxes[row];
-                bounds(handle, item.body, &mut areas);
-                if let Some(owner) = &item.spec.part_id {
-                    self.bodies.remove(owner);
-                }
-            }
-            world.cargo.remove_placed(&discard)?;
-            if !additions.is_empty() {
-                let step = world.steps();
-                for placement in additions {
-                    let body = world.cargo.add_placed(placement, step)?;
-                    bounds(handle, body, &mut areas);
-                }
-                world.cargo.sample()?;
-            }
+            self.discard(world, handle, &discard, &mut areas)?;
+            self.stock(world, handle, additions)?;
             wake(world, handle, std::mem::take(&mut areas));
         }
         let changed = !removed.is_empty() || !replacements.is_empty();
@@ -1020,22 +1135,11 @@ impl SceneEdits {
                 world.parts.push(part);
             }
             if let Some(words) = slab {
-                // The floor is independent of wall ids. Replace it last and wake
-                // all loads, including ones outside the old footprint.
-                if !bridge::remove_body(handle, self.floor) {
-                    return Err("Missing ground slab".into());
-                }
-                world.cargo.solids.remove(&self.floor);
-                scratch(handle, bytemuck::cast_slice(&words));
-                self.floor = bridge::add_body(handle, 1);
-                if self.floor == 0 {
-                    return Err("Cannot allocate ground slab".into());
-                }
-                bridge::floor_body(handle, self.floor);
-                world.cargo.solids.insert(self.floor, "floor".into());
-                for load in &world.cargo.boxes {
-                    bridge::change(handle, load.body, 0, 0.);
-                }
+                self.replace_floor(
+                    world,
+                    handle,
+                    &crate::layout::Body::solid(1, words.to_vec()),
+                )?;
             } else {
                 wake(world, handle, areas);
             }
@@ -1081,13 +1185,13 @@ fn remap(v: &mut Value, ids: &[u32]) -> Result<(), String> {
     Ok(())
 }
 
-fn bounds(world: usize, body: u32, out: &mut Vec<f64>) {
+pub(super) fn bounds(world: usize, body: u32, out: &mut Vec<f64>) {
     if bridge::bounds(world, body) {
         out.extend(read(world, 6).into_iter().map(f64::from))
     }
 }
 
-fn wake(world: &World, handle: usize, mut areas: Vec<f64>) {
+pub(super) fn wake(world: &World, handle: usize, mut areas: Vec<f64>) {
     if areas.is_empty() {
         return;
     }
@@ -1110,14 +1214,14 @@ fn wake(world: &World, handle: usize, mut areas: Vec<f64>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::scene::compile_scene;
     use serde_json::json;
 
-    const CATALOG: &[u8] = include_bytes!("../../web/catalog.json");
+    pub(crate) const CATALOG: &[u8] = include_bytes!("../../web/catalog.json");
 
-    fn authored(parts: Value) -> (Value, Value) {
+    pub(crate) fn authored(parts: Value) -> (Value, Value) {
         let catalog: Value = serde_json::from_slice(CATALOG).unwrap();
         let packages: Vec<_> = catalog["binding"]["catalog"]["contact"]
             .as_array()
@@ -1472,7 +1576,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_guard_opener_hands_off_without_resetting_the_running_belt() {
+    fn moving_a_guard_opener_rebuilds_the_guards_without_resetting_the_running_belt() {
         let belt = json!({"type":"part","id":"belt","packageId":"oip.belt-conveyor",
             "position":[0.085,0.8,0],"rotationY":0,"params":{"width":0.8,"segments":[[3.83,0]]}});
         let mut push = json!({"type":"part","id":"push","packageId":"oip.diverter",
@@ -1489,17 +1593,18 @@ mod tests {
         let before = world.checkpoint().unwrap();
         assert!(world.parts[0].frame.values["speed"].as_f64().unwrap() > 0.);
         push["position"][0] = 9.into();
-        assert!(
-            !edits
-                .apply(&mut world, &json!({"changes":[[1,push]]}), CATALOG)
-                .unwrap()
-        );
+        let mut edit = json!({"changes":[[1,push]],"preview":true});
+        assert!(!edits.apply(&mut world, &edit, CATALOG).unwrap());
         assert_eq!(world.checkpoint().unwrap(), before);
         assert_eq!(*edits.scene, scene["parts"].as_array().unwrap().clone());
+        edit["preview"] = false.into();
+        assert!(edits.apply(&mut world, &edit, CATALOG).unwrap());
+        // The opening closed, so the two rail pieces became one.
+        assert_eq!(edits.bodies["belt"].len(), 3);
         for _ in 0..12 {
             world.step().unwrap();
             control.step().unwrap();
-            assert_eq!(world.checkpoint().unwrap(), control.checkpoint().unwrap());
+            assert_eq!(world.parts[0].frame.values, control.parts[0].frame.values);
         }
     }
 

@@ -511,7 +511,8 @@ export class NativeWorldSession {
       const added = packages?.filter(pkg => !this.boundPackages.has(pkg.id))
       if (!added?.length) return this.io.world(message)
       const nativeSignatures = nativeScene({ ...this.start!.scene, packages: added }).packages
-      for (const pkg of nativeSignatures) this.boundPackages.add(pkg.id)
+      // A skipped preview registers nothing, so the edit that ends the gesture brings the signatures again.
+      if (!message.preview) for (const pkg of nativeSignatures) this.boundPackages.add(pkg.id)
       return this.io.world({ ...message, nativeSignatures })
     }
     if ((message.type === 'update' || message.type === 'updatePatch') && this.edits?.accept(message)) {

@@ -481,12 +481,24 @@ impl Drive {
     }
 
     pub(super) fn bind_surface(&mut self, layout: &super::Layout) {
+        if let [body] = self.bodies[..] {
+            self.bind_span(layout.belt_span(body));
+        }
+    }
+
+    /// The span of the drive's only body, when it is a level belt.
+    pub(super) fn bind_span(&mut self, span: Option<[f64; 2]>) {
         if self.others.is_empty()
             && matches!(self.config.mode, Mode::Surface { shape: 1, .. })
-            && let [body] = self.bodies[..]
+            && self.bodies.len() == 1
         {
-            self.belt_span = layout.belt_span(body);
+            self.belt_span = span;
         }
+    }
+
+    pub(super) fn slots(&self) -> impl Iterator<Item = usize> {
+        let others = self.others.iter().flat_map(|drive| &drive.slots);
+        self.slots.iter().chain(others).flatten().copied()
     }
 
     pub(super) fn outside_belt(&self, x: f64, z: f64) -> bool {

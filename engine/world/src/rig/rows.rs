@@ -54,6 +54,10 @@ fn turn(angles: &[f64]) -> [f64; 4] {
 }
 
 impl Rig {
+    pub(crate) fn belt_slots(&self) -> impl Iterator<Item = usize> {
+        self.rows.iter().flat_map(|row| &row.belts).map(|b| b.slot)
+    }
+
     pub(super) fn bind_rows(&mut self, plan: &Value) -> Result<(), String> {
         let Some(rows) = plan.get("rows") else {
             return Ok(());

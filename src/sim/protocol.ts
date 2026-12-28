@@ -99,14 +99,16 @@ export type MainToWorker =
   // in, so exactly the changed packages' parts rebuild (the running-sim half of the part hot-reload; the render
   // half is onPackagesChanged → refreshPackage). Omitted for an ordinary live scene edit, whose embedded
   // packages are stale snapshots that must not overwrite a previously hot-reloaded one.
-  | { type: 'update'; scene: SceneJSON; syncPackages?: boolean }
+  // preview: the gesture has not ended. The Rust world skips an edit that rebuilds a machine until it has,
+  // and SimClient then sends everything the gesture changed.
+  | { type: 'update'; scene: SceneJSON; syncPackages?: boolean; preview?: true }
   | { type: 'reloadPackage'; pkg: PackageEdit }
   // An ordinary live edit that kept the part list's ids and order (a drag, an Inspector scrub): only the
   // parts whose object changed, by index, applied over the scene the worker last received ('start',
   // 'update' or a previous patch). `packages` rides only when the embedded set changed. The worker
   // reassembles the whole scene and reconciles it exactly like 'update'. This only saves cloning the
   // untouched parts and packages, which a drag would otherwise do per pointer move (SimClient.update).
-  | { type: 'updatePatch'; changes: [index: number, part: PartInstance][]; packages?: PartPackage[] }
+  | { type: 'updatePatch'; changes: [index: number, part: PartInstance][]; packages?: PartPackage[]; preview?: true }
   | { type: 'adopt'; bodyId: number; partId: string }
   | { type: 'moveBody'; partId: string; position: [number, number, number]; rotation: [number, number, number, number] | null }
   | { type: 'freezeBody'; partId: string; frozen: boolean }

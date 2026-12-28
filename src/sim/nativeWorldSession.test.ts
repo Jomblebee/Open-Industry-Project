@@ -274,6 +274,9 @@ describe('native editor simulation', () => {
     expect(run.sent.at(-1)).toMatchObject({ type: 'compile', scene: { sources: [{ behavior: authored.behavior }] } })
     const second = { ...authored, id: 'local.extra' }
     const packages = [authored, second]
+    // The world may skip a preview, so the edit that ends the gesture registers the part again.
+    await run.send({ type: 'updatePatch', changes: [], packages, preview: true })
+    expect(run.sent.at(-1)).toMatchObject({ nativeSignatures: [{ id: second.id }] })
     await run.send({ type: 'updatePatch', changes: [], packages })
     expect(run.sent.at(-1)).toMatchObject({ nativeSignatures: [{ id: second.id }] })
     const stale = { ...authored, behavior: 'oip Older { passive; }' }

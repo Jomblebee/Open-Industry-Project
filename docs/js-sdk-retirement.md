@@ -53,6 +53,8 @@ The script worker still runs a module in the cases [listed there](controller-mod
 
 ## Remaining Pre-Retirement Work
 
+- **Layouts Rust cannot compile by itself**: a gantry with changed settings and some project part shapes need the page's setup step, which is built on `SimWorld`. An edit to such a line during a run moves to the script worker.
+- **Edits that still leave Rust during a run**: see [live edits](native-desktop.md#compatibility-and-live-edits). The script worker can go once these stay in Rust.
 - **Live rooms**: a room that already holds JavaScript catalog parts keeps them. They are not replaced in place: opening the project and sharing it again starts a room with today's parts. Say so in the retirement notice.
 - **Standalone CLI / SDK tooling**: `packages/part-sdk/`, `scripts/build-part-sdk.mjs`, and `part.js` bundling in `scripts/build-parts.mjs`.
 

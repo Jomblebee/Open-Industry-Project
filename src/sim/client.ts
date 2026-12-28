@@ -21,7 +21,7 @@ import { nativePorts } from './nativePlcPlan'
 import type { PlcRun } from './plcGroup'
 import type { TagValue } from '../plc/types'
 import type { PlcFrameState } from './plcHost'
-import { applyPackageEdit, scenePatch } from './scenePatch'
+import { applyPackageEdit, gesturePatch } from './scenePatch'
 import type { MainToWorker, Rewound, SimulationRuntime, StepStats, TraceReply, WorkerToMain } from './protocol'
 import { SimClockRate } from './simClockRate'
 import { CargoWireDecoder } from './cargoDecode'
@@ -386,7 +386,7 @@ export class SimClient {
     this.replayCut = null
     this.clock.reset()
     const { compatibilityReason } = this.ensureWorker(scene, opts?.controllerModule)
-    this.lastSent = scene
+    this.lastSent = this.settled = scene
     this.rememberPackages(scene.packages)
     this.firstRunLayout = this.rigLayout + 1
     this.post({ type: 'start', nativeLayoutId: this.firstRunLayout, recordInputs: opts?.recordInputs, breakpoints: this.flowFacts.activeBreakpoints, scene, hz,
@@ -445,7 +445,7 @@ export class SimClient {
     this.runHz = null
     this.plcState = null
     this.clock.reset()
-    this.lastSent = null
+    this.lastSent = this.settled = null
     this.releaseWorker()
   }
 
@@ -470,17 +470,26 @@ export class SimClient {
 
   /** push a live scene edit into the running world (boxes keep flowing). `syncPackages` marks the embedded
    *  packages as fresh registry copies (a hot-reload push) so the worker re-registers them - changed ones
-   *  rebuild their parts via the package rev in partSignature. */
-  update(scene: SceneJSON, syncPackages?: boolean): void {
+   *  rebuild their parts via the package rev in partSignature. `preview` marks a step of a gesture that has
+   *  not ended, which the world may skip: end it with an ordinary update or `settle`. */
+  update(scene: SceneJSON, syncPackages?: boolean, preview = false): void {
     if (!this._running) return
     const prev = this.lastSent
+    const settled = this.settled ?? prev
     this.lastSent = scene
+    if (!preview || this.restoring) this.settled = scene
     if (this.restoring) return
-    const patch = !syncPackages && prev ? scenePatch(prev, scene) : null
+    const patch = !syncPackages && prev && settled ? gesturePatch(settled, prev, scene) : null
     if (patch && !patch.changes.length && !patch.packages) return
     this.rememberPackages(patch ? patch.packages : scene.packages)
-    if (patch) this.post({ type: 'updatePatch', ...patch })
-    else this.post({ type: 'update', scene, syncPackages })
+    const flag = preview ? { preview } as const : undefined
+    if (patch) this.post({ type: 'updatePatch', ...patch, ...flag })
+    else this.post({ type: 'update', scene, syncPackages, ...flag })
+  }
+
+  /** The gesture has ended where its last preview left the scene. */
+  settle(): void {
+    if (this.lastSent && this.lastSent !== this.settled) this.update(this.lastSent)
   }
 
   reloadPackage(pkg: PartPackage): void {
@@ -492,6 +501,7 @@ export class SimClient {
         !this.lastSent.parts.some(p => p.type === 'part' && p.packageId === pkg.id)) return
     this.sentPackages.add(pkg.id)
     const { scene, previous } = applyPackageEdit(this.lastSent, pkg)
+    this.settled = this.settled && this.settled !== this.lastSent ? applyPackageEdit(this.settled, pkg).scene : scene
     this.lastSent = scene
     const { id, behavior, sdk, origin } = pkg
     const edit = previous && scriptOnlyChange(previous, pkg) ? { id, behavior, sdk, origin } : pkg
@@ -500,6 +510,8 @@ export class SimClient {
 
   /** the scene the worker last received whole or reassembled, which an 'updatePatch' applies over */
   private lastSent: SceneJSON | null = null
+  /** the last scene sent that was not a preview; an open gesture leaves it behind `lastSent` */
+  private settled: SceneJSON | null = null
 
   // The worker keeps a registration after its last placement is removed.
   // It still needs edits before the next placement of that definition.
@@ -822,7 +834,7 @@ export class SimClient {
     this.runHz = null
     this.plcState = null // the worker drops its program with the world ('stop' handler); `forces` stay for the next run
     this.clock.reset()
-    this.lastSent = null
+    this.lastSent = this.settled = null
     this.sentPackages.clear()
     this.post({ type: 'stop' })
     this.disarmWatchdog()
@@ -833,7 +845,7 @@ export class SimClient {
     this.framePoses.releasePublication()
     this.nativeLayout = undefined
     this.disarmWatchdog()
-    this.lastSent = null
+    this.lastSent = this.settled = null
     this.releaseWorker()
   }
 

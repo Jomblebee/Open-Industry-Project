@@ -1409,7 +1409,8 @@ export class EditorController {
         const simScene = staging && s.scene === staging.staged ? staging.base : s.scene
         if (simScene !== this.prevSimScene) {
           this.prevSimScene = simScene
-          this.sim.update(this.commsScene(simScene))
+          // Rebuilding a machine can hold the run for a tenth of a second, so it waits for the release.
+          this.sim.update(this.commsScene(simScene), false, transient || this.drag !== null)
           this.rebindProgram(simScene.parts)
         }
       }
@@ -1424,7 +1425,7 @@ export class EditorController {
         this.view.setStaging(null)
         placementOps.beginPlacingSession(this.placement, this, p.type)
       }
-    }
+    } else if (!transient && s.running && !this.drag && !this.store.liveEditIds()) this.sim.settle()
     if (s.externalPlc !== this.links.uaServerSettings) this.syncOpcUaServer()
     // the program is loaded right after its scene, in the same task
     if (sceneLoaded) queueMicrotask(() => linkOps.publishOpenedProject(this.links, this.program, this))
