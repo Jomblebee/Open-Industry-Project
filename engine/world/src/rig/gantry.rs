@@ -159,7 +159,7 @@ mod tests {
             failed: None,
             dirty: true,
             scale: 1.,
-            magazine_rest: [0.; 3],
+            magazine_rest: crate::rig::IDENTITY,
             heights: vec![],
         };
         let mut controller = Controller::Gantry(Box::new(Gantry::new(&binding, &mut m).unwrap()));

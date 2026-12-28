@@ -1,10 +1,10 @@
 //! Bind the controller-specific parts of catalog rigs. The authored links
 //! supply all local transforms, limits and contact dimensions. The verified
 //! template supplies body roles, materials, slots and controller wiring.
-mod flex;
 #[cfg(test)]
 mod tests;
-use super::{motion, settings, stock::Shape};
+use super::motion;
+use crate::project::oip::station as build;
 use crate::project::rig::{station_half, station_links};
 use oip_motion::rig::Pose;
 use serde_json::{Value, json};
@@ -46,6 +46,11 @@ pub(super) fn configure(row: &mut Value, part: &Value) -> Option<()> {
         }
         return Some(());
     }
+    if let Some(kind @ ("dispenser" | "turntable" | "flex")) =
+        row["parts"][0]["rig"]["kind"].as_str().map(str::to_owned).as_deref()
+    {
+        return build(row, kind, &geometry, &params, part).ok();
+    }
     let (plan, poses) = station_links(&geometry, &params).ok()?;
     let links = geometry["links"].as_array()?;
     if links.len() != poses.len() {
@@ -56,15 +61,7 @@ pub(super) fn configure(row: &mut Value, part: &Value) -> Option<()> {
         poses: &poses,
         params: &params,
     };
-    match row["parts"][0]["rig"]["kind"].as_str()? {
-        "dispenser" => station.dispenser(row)?,
-        "turntable" => station.turntable(row)?,
-        "flex" => station.flex(row)?,
-        _ if row["parts"][0]["ops"][0]["kind"] == "transfer" => {
-            crate::project::oip::configure_device(row, part).ok()?
-        }
-        _ => return None,
-    }
+    crate::project::oip::configure_device(row, part).ok()?;
     station.place(row)?;
     let rig = &mut row["parts"][0]["rig"];
     rig["params"] = params;
@@ -116,12 +113,6 @@ impl Station<'_> {
             let l = self.links.get(link)?;
             let half = match l["shape"]["kind"].as_str()? {
                 "box" => station_half(&l["shape"], self.params).ok()?,
-                "cylinder"
-                    if row["parts"][0]["motor"]["kind"] == "turntable" && l["name"] == "deck" =>
-                {
-                    let radius = turntable_radius(self.params["width"].as_f64()?)?;
-                    [radius, l["shape"]["height"].as_f64()? / 2., radius]
-                }
                 _ => return None,
             };
             let body = &mut row["layout"]["bodies"][i];
@@ -142,58 +133,6 @@ impl Station<'_> {
             } = *self.poses.get(link)?;
             *row["poses"].get_mut(i)? = json!([x, y, z, a, b, c, d]);
         }
-        Some(())
-    }
-
-    fn dispenser(&self, row: &mut Value) -> Option<()> {
-        let p = self.params;
-        let count = p["capacity"].as_f64()?.round();
-        if !(1.0..=10.0).contains(&count) {
-            return None;
-        }
-        row["parts"][0]["rig"]["magazine"]["count"] = (count as usize).into();
-        let mut refs = json!({});
-        let spec = &mut row["cargo"]["dispensers"][0]["spec"];
-        let params = json!({"size":p["palletSize"]});
-        Shape::bind(spec, &params, &mut refs)?;
-        spec["color"] = settings::color(&p["palletColor"])?;
-        let mass = p["mass"].as_f64()?;
-        if mass <= 0. || !(mass as f32).is_finite() {
-            return None;
-        }
-        spec["mass"] = mass.into();
-        row["cargo"]["shapeRefs"] = refs;
-        Some(())
-    }
-
-    fn speed(&self, motor: &mut Value, key: &str) -> Option<()> {
-        let fpm = self.params["fpmUnits"].as_bool()?;
-        motor["fpm"] = fpm.into();
-        motor["speed"] = self.params[if fpm { "speedFpm" } else { "speed" }].clone();
-        motor[key] = self.params[if fpm { "speedFpmTag" } else { "speedTag" }].clone();
-        Some(())
-    }
-
-    fn turntable(&self, row: &mut Value) -> Option<()> {
-        let p = self.params;
-        let motor = &mut row["parts"][0]["motor"];
-        if motor["kind"] != "turntable" {
-            return None;
-        }
-        self.speed(motor, "lane")?;
-        for (field, key) in [
-            ("command", "angleTag"),
-            ("initial", "deckAngleDeg"),
-            ("top", "rotationSpeedDeg"),
-            ("enable", "enableTag"),
-            ("done", "doneTag"),
-        ] {
-            motor[field] = p[key].clone();
-        }
-        let deck = self.links.iter().find(|l| l["name"] == "deck")?;
-        row["cargo"]["grips"][0]["half"] = json!(station_half(&deck["grip"]["zone"], p).ok()?);
-        let radius = turntable_radius(p["width"].as_f64()?)?;
-        row["ends"] = json!([[radius, 0, 0, 1, 0], [-radius, 0, 0, -1, 0]]);
         Some(())
     }
 }

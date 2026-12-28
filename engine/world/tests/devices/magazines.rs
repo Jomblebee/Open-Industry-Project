@@ -379,14 +379,7 @@ fn a_scaled_robot_places_its_stock_at_the_scaled_positions() {
 }
 
 #[test]
-fn fixed_stations_and_conflicting_grips_cannot_silently_lose_a_magazine() {
-    for folder in ["flex-conveyor", "turntable-conveyor", "pallet-dispenser"] {
-        assert!(
-            compile_project(CATALOG, &controller(folder), 60)
-                .unwrap_err()
-                .contains("magazine")
-        );
-    }
+fn conflicting_grips_cannot_silently_lose_a_magazine() {
     let mut p = controller("push-button");
     let links = p["packages"][0]["geometry"]["links"]
         .as_array_mut()

@@ -8,6 +8,7 @@ mod devices {
     mod cargo_ports;
     mod load_cells;
     mod magazines;
+    mod stations;
     mod zones;
 }
 mod snapshots {

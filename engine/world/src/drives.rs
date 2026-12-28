@@ -392,9 +392,6 @@ impl Drive {
             None
         };
         let flex = config["kind"] == "flex";
-        if flex && config["accumulate"] == true && slots.len() > 16 {
-            return Err("Too many flex zones".into());
-        }
         let mut deck_plan = if part["deckPlan"].is_null() {
             // The first static plans contained only straight conveyors.
             let mut flat = [f64::NAN; 7];
@@ -873,7 +870,9 @@ impl Drive {
                 }
                 if accumulate {
                     for (i, row) in self.rows.as_chunks_mut::<14>().0.iter_mut().enumerate() {
-                        row[0] = if moving & (1 << i) != 0 { speed } else { 0. };
+                        // Only the first 16 decks are zones. Any other deck stands still.
+                        let runs = i < 16 && moving & (1 << i) != 0;
+                        row[0] = if runs { speed } else { 0. };
                     }
                 }
             }

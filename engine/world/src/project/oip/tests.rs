@@ -247,7 +247,6 @@ fn renamed_machine_requires_its_physical_targets_and_valid_coordinates() {
         ("gantry", "joints", "x", "servo"),
         ("six-axis-robot", "links", "gripper", "gripper"),
         ("pallet-dispenser", "joints", "lift", "joint"),
-        ("flex-conveyor", "links", "e0", "beam"),
         ("turntable-conveyor", "joints", "rotate", "joint"),
         ("stretch-wrapper", "links", "station", "zone"),
         ("box-spawner", "links", "marker", "link"),
@@ -278,13 +277,6 @@ fn renamed_machine_requires_its_physical_targets_and_valid_coordinates() {
         recipe(&changed, "test", templates)
             .unwrap_err()
             .contains("magazine")
-    );
-    let mut station = source_controller("flex-conveyor");
-    station["geometry"]["links"][1]["conveys"] = false.into();
-    assert!(
-        recipe(&station, "test", templates)
-            .unwrap_err()
-            .contains("link d0")
     );
     let mut robot = source_controller("six-axis-robot");
     robot["geometry"]["joints"][3]["cosmetic"] = true.into();

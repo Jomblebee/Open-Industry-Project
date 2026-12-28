@@ -31,8 +31,10 @@ pub(super) fn rgb(value: &Value) -> Option<[f64; 3]> {
     Some([16, 8, 0].map(|shift| f64::from((rgb >> shift) & 255) / 255.))
 }
 
+/// A product with an unreadable color is white, as the editor draws it.
 pub(crate) fn color(value: &Value) -> Option<Value> {
-    Some(json!(rgb(value)?))
+    value.as_str()?;
+    Some(json!(rgb(value).unwrap_or([1.; 3])))
 }
 
 fn button(params: &mut Value, key: &str, value: &Value) -> Option<()> {
@@ -65,7 +67,12 @@ fn feed_shape(row: &mut Value, part: &Value) -> Option<()> {
         let size = part["params"]["palletSize"].as_str()?;
         json!({"size":size})
     } else {
-        let dim = |key| extent(row, part, key, 0.1, f64::from(f32::MAX)).map(|h| h * 2.);
+        // A side of zero or less means the usual product's side.
+        let dim = |key: &str| {
+            let given = part["params"].get(key).unwrap_or(&row["defaults"][key]).as_f64()?;
+            let side = if given > 0. { given } else { row["defaults"][key].as_f64()? };
+            (0.001..=f64::from(f32::MAX)).contains(&side).then_some(side)
+        };
         json!({"length":dim("length")?,"height":dim("height")?,"width":dim("width")?})
     };
     let mut refs = json!({});
@@ -135,7 +142,11 @@ pub(super) fn configure(row: &mut Value, part: &Value, key: &str, value: &Value)
         "keepSpacing" if !pallet => feed[key] = value.as_bool()?.into(),
         "boxColor" if !pallet => feed["spec"]["color"] = color(value)?,
         "palletColor" if pallet => feed["spec"]["color"] = color(value)?,
-        "mass" if (0.01..=2000.).contains(&value.as_f64()?) => feed["spec"]["mass"] = value.clone(),
+        // Without a mass above zero the product keeps its own.
+        "mass" if value.as_f64()? <= 0. => {
+            feed["spec"]["mass"] = if pallet { 20. } else { 10. }.into();
+        }
+        "mass" if (value.as_f64()? as f32).is_finite() => feed["spec"]["mass"] = value.clone(),
         _ => return None,
     }
     Some(())

@@ -3,6 +3,7 @@
 #[cfg(target_family = "wasm")]
 pub(crate) mod catalog;
 mod controls;
+pub(crate) use controls::stations::build as station;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -13,11 +14,18 @@ fn geometry(package: &Value, script: &Value) -> Result<Value, String> {
     let drawn = geo["kind"] == "drawn" && (script["draw"].is_object() || script["drawing"].is_string());
     if (geo["kind"] != "rig" && !drawn)
         || package.get("assembly").is_some()
-        || (package.get("holds").is_some() && controller != Some("dispenser"))
         || script.get("unit").is_some()
-        || (controller.is_some() && (drawn || (package["conveyor"].is_object() && !moving_bed)))
+        || (controller.is_some() && drawn)
     {
         return Err("This part needs an additional controller or shape binding".into());
+    }
+    if let Some(kind) = controller
+        && package["conveyor"].is_object()
+        && !moving_bed
+    {
+        return Err(format!(
+            "Controller {kind} cannot run a conveyor. Use a separate part for the conveyor"
+        ));
     }
     if drawn {
         if script["geometry"]["links"].is_array() {
@@ -452,7 +460,7 @@ fn compiled(
     if let Some(kind) = row["declaration"]["controller"]["kind"].as_str()
         && !matches!(kind, "button" | "camera" | "scanner" | "agv")
     {
-        controls::prepare(&mut row, pkg, &geo, templates)?;
+        controls::prepare(&mut row, &geo, templates)?;
     } else if row["declaration"]["controller"].is_object() {
         controls::validate(&row["declaration"], &geo)?;
         row["mayGuide"] =
@@ -801,7 +809,11 @@ pub(crate) fn assemble(row: &mut Value, part: &Value) -> Result<(), String> {
     if declaration["controller"]["kind"] == "scanner" {
         row["parts"][0]["rig"]["kind"] = "scanner".into();
     }
-    let device = row["parts"][0].as_object_mut().ok_or("Missing device")?;
+    drop_empty(row["parts"][0].as_object_mut().ok_or("Missing device")?);
+    Ok(())
+}
+
+fn drop_empty(device: &mut Map<String, Value>) {
     for key in ["beams", "zones"] {
         if device
             .get(key)
@@ -811,7 +823,6 @@ pub(crate) fn assemble(row: &mut Value, part: &Value) -> Result<(), String> {
             device.remove(key);
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]

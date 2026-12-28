@@ -230,7 +230,10 @@ pub(super) fn bind<'a>(
             ));
         }
         if link.get("magazine").is_some() && joint_of[i].is_some() {
-            return Err(format!("Unsupported attachment on {}", names_of_links[i]));
+            return Err(format!(
+                "A joint cannot move magazine {} directly. Make the magazine a child of the moving link",
+                names_of_links[i]
+            ));
         }
         let mut entry = Link {
             rest: Pose {

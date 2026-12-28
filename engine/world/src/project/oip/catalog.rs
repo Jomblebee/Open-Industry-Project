@@ -279,14 +279,6 @@ fn unmark(value: &mut Value, default: &Value, path: &str, paths: &mut Vec<String
     }
 }
 
-fn drop_empty(device: &mut Map<String, Value>) {
-    for key in ["beams", "zones"] {
-        if device[key].as_array().is_some_and(Vec::is_empty) {
-            device.remove(key);
-        }
-    }
-}
-
 fn stock_bed(mut row: Value, part: &Value) -> Result<Value, String> {
     let declaration = row["declaration"].take();
     let params = resolve(&row, &declaration["params"], part)?;
@@ -367,7 +359,8 @@ fn machine_row(mut row: Value, pkg: &Value, part: &Value) -> Result<Value, Strin
         "turntable" | "flex" | "dispenser" => {
             let declaration = row["declaration"].take();
             controls::install(&mut row, &declaration, &mut params)?;
-            station(&mut row, &kind, &params, part)?;
+            let geometry = row["geometry"].take();
+            controls::stations::build(&mut row, &kind, &geometry, &params, part)?;
         }
         _ => return Err(format!("Unknown controller {kind}")),
     }
@@ -407,45 +400,6 @@ fn feed(params: &Value, pallet: bool) -> Result<(Value, Value), String> {
         "keepSpacing":params["keepSpacing"] == true,"rearm":pallet || params["release"] == "enable",
         "disabled":params["disable"],"offset":[0,drop,0],"yaw":0,"floor":floor});
     Ok((feed, refs))
-}
-
-/// These machines command their decks or stock by body, so they bind them here and
-/// let the station fill in what its settings decide.
-fn station(row: &mut Value, kind: &str, params: &Value, part: &Value) -> Result<(), String> {
-    let geometry = row["geometry"].take();
-    super::super::rig::assemble(&geometry, params, part, row)?;
-    let device = row["parts"][0].as_object_mut().ok_or("Missing device")?;
-    drop_empty(device);
-    device["rig"]["kind"] = kind.into();
-    if kind == "dispenser" {
-        device.insert("kind".into(), kind.into());
-        let rig = device["rig"].as_object_mut().ok_or("Missing rig")?;
-        let rows = rig.remove("rows").ok_or("Missing pallet positions")?;
-        let mut rest = rows[0]["rest"]
-            .as_array()
-            .ok_or("Missing pallet position")?
-            .clone();
-        rest.extend(rows[0]["quat"].as_array().into_iter().flatten().cloned());
-        rig.insert("magazine".into(), json!({"rest":rest}));
-        row["cargo"]["dispensers"] = json!([{"id":"unit","pos":[0,0,0],"fwd":[1,0,0],
-            "spec":{"product":"oip.pallet","kind":1,"caps":7,"friction":0.5}}]);
-    } else {
-        device.insert("ops".into(), json!([]));
-        device.remove("movingDecks");
-        let count = device["slots"].as_array().map_or(0, Vec::len);
-        device["deckPlan"] = json!(vec![HINGED; count]);
-        let mut motor = json!({"kind":kind});
-        if kind == "flex" {
-            let joints = device["rig"]["joints"].as_array().ok_or("Missing joints")?;
-            motor["speeds"] = json!(vec![0; count]);
-            for name in joints.iter().filter_map(Value::as_str) {
-                motor["joints"][name] = 0.into();
-            }
-        }
-        device.insert("motor".into(), motor);
-    }
-    row["motionRig"] = geometry;
-    configure(row, part)
 }
 
 /// Write the poses the way a placed part needs them, without the parts of a sum.

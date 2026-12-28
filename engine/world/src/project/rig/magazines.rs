@@ -51,22 +51,18 @@ pub(super) fn bind(row: &mut Value, links: &[Value], params: Param) -> Result<()
             continue;
         };
         let name = link["name"].as_str().ok_or("Missing magazine name")?;
+        // A hidden magazine holds nothing.
+        if !params.shown(&link["showParam"]) {
+            continue;
+        }
+        if link.get("aim").is_some() || link["conveys"] == true {
+            return Err(format!("Magazine {name} cannot aim at a link or be a conveyor"));
+        }
         if name.contains('#')
             || name == "__proto__"
-            || link.get("aim").is_some()
             || !link["grip"]["zone"].is_object()
             || link["array"]["posable"] != true
-            || !params.shown(&link["showParam"])
-            || [
-                "zone",
-                "beam",
-                "rotationParams",
-                "conveys",
-                "bed",
-                "sideGuard",
-            ]
-            .iter()
-            .any(|k| link.get(*k).is_some())
+            || ["beam", "sideGuard"].iter().any(|k| link.get(*k).is_some())
         {
             return Err(format!("Unsupported magazine attachment on {name}"));
         }

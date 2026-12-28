@@ -16,7 +16,6 @@ mod settings;
 mod stations;
 pub(crate) use stations::turntable_radius;
 mod stock;
-#[cfg(target_family = "wasm")]
 pub(crate) use settings::color;
 pub(crate) use edit::PreparedEdit;
 pub use edit::SceneEdits;

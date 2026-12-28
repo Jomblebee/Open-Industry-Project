@@ -71,7 +71,7 @@ struct Mechanism {
     failed: Option<String>,
     dirty: bool,
     scale: f64,
-    magazine_rest: [f64; 3],
+    magazine_rest: Pose,
     heights: Vec<f64>,
 }
 
@@ -151,9 +151,15 @@ impl Mechanism {
         self.outputs.fwd = Some(self.fwd);
     }
 
+    /// The controller stacks along the parent's Y. A turned row keeps its own heading.
     fn magazine_offset(&self, copy: usize) -> [f64; 3] {
-        let [x, y, z] = self.magazine_rest;
-        [-x, self.heights[copy] - y, -z]
+        let [x, y, z] = self.magazine_rest.p;
+        let moved = [-x, self.heights[copy] - y, -z];
+        let [a, b, c, w] = self.magazine_rest.q;
+        if self.magazine_rest.q == IDENTITY.q {
+            return moved;
+        }
+        crate::contact_scene::conveyor::rotate([-a, -b, -c, w], moved)
     }
 }
 
@@ -351,14 +357,11 @@ impl Rig {
         if count > 65536 {
             return Err("Invalid magazine size".into());
         }
-        let mut magazine_rest = [0.; 3];
+        let mut magazine_rest = IDENTITY;
         if count != 0 {
             let rest: [f64; 7] =
                 serde_json::from_value(v["magazine"]["rest"].clone()).map_err(|e| e.to_string())?;
-            if rest[3..] != IDENTITY.q {
-                return Err("Rotated dispenser magazines are unsupported".into());
-            }
-            magazine_rest.copy_from_slice(&rest[..3]);
+            magazine_rest = bytemuck::cast(rest);
         }
         let targets = Targets::new(v, links.len(), count)?;
         let through_deck: Vec<String> = v["throughDeck"]

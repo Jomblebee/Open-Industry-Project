@@ -370,8 +370,18 @@ The queue retains items that did not fit.
 A magazine's stock keeps its own size on a scaled part, and its place in the
 part scales with the part.
 
-A fixed station with additional links, a custom feed product or an independent
-servo outside a supported controller can require an editor binding.
+Turntables, flex conveyors and pallet dispensers are built from the part's
+[own links](../engine/world/src/project/oip/controls/stations.rs). An edited copy
+can add, move or remove links and joints that its controller does not name. The
+flex controller runs the first 16 conveying links as zones.
+
+These layouts are refused with an error that names the link or controller:
+
+- a magazine that a joint moves directly, on a button's cap, that aims at a link or
+  that is itself a conveyor. A child of a moving link works.
+- a conveyor or a conveying link on a robot, gantry, spawner, dispenser, wrapper or button
+- a surface drive whose conveying link is not a deck
+- a robot or gantry with extra independent joints
 
 `node scripts/verify-world-conveyors.mjs` runs about 115 placements in both builds
 and holds them to their [saved runs](#saved-runs). A scene the lane solver takes also

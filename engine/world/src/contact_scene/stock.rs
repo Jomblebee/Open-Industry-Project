@@ -339,7 +339,6 @@ mod tests {
             ("box", json!({"cargoModel":"softParcel","mass":0})),
             ("box", json!({"cargoModel":"softParcel","length":-1})),
             ("unit-load", json!({"size":"unlisted"})),
-            ("pallet", json!({"size":"invalid"})),
             (
                 "box-spawner",
                 json!({"randomSize":true,"product":"custom.product"}),

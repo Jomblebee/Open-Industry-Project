@@ -60,7 +60,9 @@ fn dispenser_and_scanner_keep_their_product_bindings() {
         row["cargo"]["shapeRefs"][spec["shape"].as_str().unwrap()]["params"]["size"],
         "1200x800"
     );
-    assert!(station("oip.pallet-dispenser", json!({"capacity":11})).is_none());
+    // The controller fills ten places. An eleventh stays empty.
+    let row = station("oip.pallet-dispenser", json!({"capacity":11})).unwrap();
+    assert_eq!(row["parts"][0]["rig"]["magazine"]["count"], 11);
     let row = station(
         "oip.barcode-scanner",
         json!({"width":1.8,"codeMark":"SKU","codeTag":"Code"}),

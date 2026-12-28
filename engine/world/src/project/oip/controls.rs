@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 mod motion;
 pub(super) use motion::{gantry, servo_axis};
-mod stations;
+pub(crate) mod stations;
 
 fn controller_kind(template: &Value) -> Option<&str> {
     match template["cargo"]["feeds"][0]["spec"]["kind"].as_u64() {
@@ -31,6 +31,8 @@ pub(super) fn specialized(
     let joints = geometry["joints"]
         .as_array()
         .ok_or_else(|| format!("Controller {kind} needs rig joints"))?;
+    // A station runs without a sensor or gripper that an edit removed.
+    let station = matches!(kind, "turntable" | "flex" | "dispenser");
     for (group, label) in [
         ("joints", "joint"),
         ("servos", "servo"),
@@ -49,7 +51,7 @@ pub(super) fn specialized(
                     .iter()
                     .any(|j| j["name"] == *name && j["servo"].is_object() == (group == "servos")),
             };
-            if !valid {
+            if !valid && !(station && group == "grippers") {
                 return Err(format!("Controller {kind} requires {label} {name}"));
             }
         }
@@ -86,6 +88,9 @@ pub(super) fn specialized(
     }
     if let Some(part) = needed {
         for (list, feature) in [("beams", "beam"), ("zones", "zone")] {
+            if station {
+                break;
+            }
             for entry in part[list].as_array().into_iter().flatten() {
                 let Some(name) = entry["name"].as_str() else {
                     continue;
@@ -113,12 +118,6 @@ pub(super) fn check_magazines(controller: &Value, geo: &Value) -> Result<(), Str
     let kind = controller["kind"]
         .as_str()
         .ok_or("Missing controller kind")?;
-    // These stations rebuild a fixed set of contact slots from their template.
-    if matches!(kind, "turntable" | "flex" | "dispenser") {
-        return Err(format!(
-            "Controller {kind} requires its station layout without extra magazines"
-        ));
-    }
     let grips = controller["definition"]["grippers"].as_array();
     for link in geo["links"].as_array().ok_or("Missing rig links")? {
         // The button cap has a separate pose command outside the joint program.
@@ -140,7 +139,6 @@ pub(super) fn check_magazines(controller: &Value, geo: &Value) -> Result<(), Str
 
 pub(super) fn prepare(
     row: &mut Value,
-    pkg: &Value,
     geo: &Value,
     templates: &[Value],
 ) -> Result<(), String> {
@@ -177,11 +175,8 @@ pub(super) fn prepare(
     }
     match kind {
         "dispenser" | "flex" | "turntable" => {
-            stations::validate(kind, pkg, geo, &template["motionRig"])?;
-            for field in ["parts", "cargo", "layout", "poses", "ends"] {
-                row[field] = template[field].clone();
-            }
-            row["parts"][0]["packageId"] = pkg["id"].clone();
+            // Its neighbours read this before the part is built.
+            row["parts"][0]["motor"] = json!({"kind":kind});
         }
         "boxFeed" | "palletFeed" => {
             row["parts"][0]["ops"] = json!([]);
@@ -211,9 +206,7 @@ pub(super) fn assemble(
         .as_str()
         .ok_or("Missing controller kind")?;
     if matches!(kind, "turntable" | "dispenser" | "flex") {
-        row["motionRig"] = geo.clone();
-        return crate::contact_scene::configure(row, &json!({"params":params}), false)
-            .ok_or_else(|| format!("Invalid {kind} geometry or parameters"));
+        return stations::build(row, kind, geo, params, part);
     }
     if matches!(kind, "boxFeed" | "palletFeed") {
         // Apply the same stock shape, color and rate rules to both authored

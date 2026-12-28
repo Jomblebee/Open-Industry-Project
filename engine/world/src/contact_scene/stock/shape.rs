@@ -40,13 +40,13 @@ impl Shape {
 
     pub fn pallet(size: &str, height: f64) -> Option<Self> {
         let (length, width, eur) = match size {
-            DEFAULT_SIZE => (1.22, 1.02, false),
             "1200x800" => (1.2, 0.8, true),
             "1200x1000" => (1.2, 1., true),
             "1165x1165" => (1.165, 1.165, false),
             "1100x1100" => (1.1, 1.1, false),
             "1067x1067" => (1.067, 1.067, false),
-            _ => return None,
+            // An unknown size is the first standard one, as in core/pallet.ts.
+            _ => (1.22, 1.02, false),
         };
         let half = [length / 2., height / 2., width / 2.];
         let [hx, hy, hz] = half;
