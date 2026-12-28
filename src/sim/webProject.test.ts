@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { sha256HexOfBytes } from '../core/sha256'
+import { projectModule } from '../core/project/projectModule'
+import { emptyScene } from '../core/scene/scene'
+import { fixtureManifest, fixtureModule } from '../plc/moduleFixture'
 import { emptyProject, PROJECT_VERSION, serializeProject, validateProject, type ProjectJSON } from '../core/project/project'
 import { projectToOipBytes } from '../core/project/projectArchive'
 import { CargoSnapshots } from '../core/project/projectProbe'
@@ -10,7 +14,7 @@ import { readWorldPacket } from './nativeWorldFrame'
 import { readProjectData } from './projectData'
 import { projectPhysics } from './projectPhysics'
 import { runProjectTestWithEngine } from './projectTestRunner'
-import { recordingHeader } from '../core/replayState'
+import { encodeWorldCommand, recordingHeader } from '../core/replayState'
 import { openWebProject } from './webProject'
 
 function conveyor(language: 'oip' | 'sdk'): ProjectJSON {
@@ -325,4 +329,26 @@ it('returns owned binary pose rows from a contact world', async () => {
   expect(branch.motion()).toEqual(run.motion())
   expect(branch.inspect()).toEqual(run.inspect())
   for (const handle of [run, branch, saved]) handle.dispose()
+})
+
+// `npm run test-project` runs in Node, where a module has no thread of its own to run on.
+it('runs a controller module in the Rust world from Node, beside a program on another controller', async () => {
+  const wasm = fixtureModule()
+  const scene: ProjectJSON['scene'] = { ...emptyScene(), plcs: [{ name: 'Line', runsOn: 'app', protocol: 'serve', connect: true }, { name: 'Cell2', runsOn: 'app', protocol: 'serve', connect: true }] }
+  const project: ProjectJSON = {
+    ...emptyProject('Module'), scene, simHz: 100, stScanMs: 10, module: projectModule('fixture', wasm, fixtureManifest(sha256HexOfBytes(wasm))),
+    stProgram: 'PROGRAM Station VAR_OUTPUT Count : DINT; END_VAR Count := Count + 1; END_PROGRAM',
+    controller: { tasks: [{ name: 'Slow', intervalMs: 20, priority: 1, plc: 'Cell2' }], programs: [{ name: 'Other', type: 'Station', task: 'Slow' }] },
+  }
+  // Scans follow the first of 100 steps, so 0.99 s hold 99 of 10 ms.
+  const spec: TestSpec = { name: 'counts', duration: 1, checks: [{ at: 1, tag: 'L1.Count', equals: 99 }] }
+  const trial = await linkedProjectTrials(project, [spec])
+  expect(trial).toBeDefined()
+  expect(trial!(spec)).toMatchObject({ ok: true })
+  const run = (await openWebProject(encodeWorldCommand(project))).instance()
+  try {
+    run.step(100)
+    // 99 of the module and 49 of the 20 ms program.
+    expect(run.inspect()).toMatchObject({ step: 100, scans: 148 })
+  } finally { run.dispose() }
 })

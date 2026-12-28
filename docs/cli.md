@@ -492,7 +492,7 @@ Never hand-edit scene.json; these go through the same checks the editor does.
   Play, project tests and `check-flow` use the same [automatic physics plan](guided-physics.md).
   Each worker binds the selected tests to the Rust world once. `timing.linked` in a JSON
   report identifies tests that ran there, including any traces and cargo samples.
-  A JavaScript callback, a controller module or an unsupported layout loads the script host
+  A JavaScript callback or an unsupported layout loads the script host
   on demand. It reuses the compiled layout for subsequent tests of the same project.
   `--module prog.wasm` runs a controller module in place of the project's program, and `--junit report.xml` writes
   JUnit XML for CI. `npm run build-test-project` builds the same command into one file that runs with Node alone

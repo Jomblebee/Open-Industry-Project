@@ -1,10 +1,11 @@
-// Compare live online/warm PLC apply and replay branching between the browser
-// engine and the standalone Rust worker.
+// Edit a running program online and warm, and branch a replay, in the desktop and browser builds. The program adds a
+// fixed amount at every scan, so each expected value follows from the number of scans.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { createServer } from '../../../scripts/lib/cliVite.mjs'
 import { lockDownForParts } from '../../../scripts/lib/cliLockdown.mjs'
+import { openBrowserWorld, runBoth } from '../../../scripts/lib/worldRun.mjs'
 import { openWorker } from './worker-client.mjs'
 
 const exe = resolve(import.meta.dirname, '../target/release', process.platform === 'win32' ? 'oip-headless.exe' : 'oip-headless')
@@ -22,169 +23,109 @@ Count := Count + Step;
 Saved := Saved + 1;
 END_PROGRAM`
 
-test('live applyProgram and native replay branching match browser engine hashes and watch values', {
+test('a program edited during a run and in a replay branch keeps and resets the right variables', {
   timeout: 60000,
 }, async () => {
   const vite = await createServer()
   const load = path => vite.ssrLoadModule('/' + path + '.ts')
   try {
     await lockDownForParts(vite)
-    const { sceneToProject } = await load('src/core/project/project')
     const { SCENE_VERSION } = await load('src/core/types/index')
-    const { projectPhysics } = await load('src/sim/projectPhysics')
-    const { prepareNativeWorld } = await load('src/sim/nativeWorldPlan')
-    const { projectControllers, startProject } = await load('src/sim/projectRuntime')
-    const { ReplayCursor } = await load('src/sim/replayCursor')
-    const { ReplayBranch } = await load('src/sim/replayBranch')
+    const { nativeScene } = await load('src/sim/nativeScene')
+    const { sceneToProject } = await load('src/core/project/project')
+    const { plcConfig } = await load('scripts/lib/nativeWorldPlc')
+    const project = sceneToProject({ version: SCENE_VERSION, parts: [] }, initialSource, 'Main', 10, undefined, undefined, 60)
+    const { commands, ports } = plcConfig(project)
+    const start = { scene: nativeScene(project.scene, true), hz: 60, commands, ports }
 
-    const project = sceneToProject(
-      { version: SCENE_VERSION, parts: [] },
-      initialSource, 'Main', 10, undefined, undefined, 60,
-    )
-    const physics = await projectPhysics()
-    const factory = physics(project)
-    const engine = startProject(factory, project, true)
-    const { programs: runs } = projectControllers(project.scene, project.stProgram, project.controller, project.stScanMs ?? 10)
-    const start = { type: 'start', scene: project.scene, hz: 60, recordInputs: true }
-    const initCommands = [
-      { type: 'runProgram', runs },
-      { type: 'setPaused', paused: true },
-    ]
-    const plan = await prepareNativeWorld(start, initCommands)
-    assert.ok(plan, 'expected project to bind natively')
-
-    const baseSource = runs[0].source
+    const baseSource = commands.find(m => m.type === 'runProgram').runs[0].source
     const online = baseSource.replace('Count := Count + Step;', 'Count := Count + 10;').replace('Saved := Saved + 1;', 'Saved := Saved + 2;')
     const incompatible = baseSource.replace('Step : DINT := 1;', 'Step : DINT := 1;\n  Added : DINT := 0;')
     const warm = online.replace('+ 10;', '+ 100;').replace('+ 2;', '+ 5;')
 
-    const worker = openWorker(exe)
-    let recordedLog
+    const run = await runBoth(vite, exe, start)
+    let log
+    let atThirty
     try {
-      worker.send({ type: 'init', plan, scene: project.scene, commands: initCommands, recordInputs: true })
-      const ready = await worker.receive('ready')
-      assert.ok(ready.plc)
-
-      let seq = 0
-      const stepTo = async target => {
-        const delta = target - engine.world.stepCount
-        for (let i = 0; i < delta; i++) engine.step()
-        worker.send({ type: 'step', steps: delta, seq: ++seq })
-        assert.equal((await worker.receive('stepped')).steps, delta)
+      assert.ok(run.ready.plc)
+      let seq = 1000
+      const values = () => ({ count: run.plc.watch['Main.Count'], saved: run.plc.watch['Main.Saved'],
+        scans: run.desktop.frame.stepStats.nativePlcScans })
+      const apply = async (source, isWarm) => {
+        run.send({ type: 'applyProgram', source, warm: isWarm, seq: ++seq })
+        return (await run.expect('programApplied')).accepted
       }
 
-      await stepTo(30)
-      // Compatible online edit: keeps live Count and Saved.
-      const jsOnline = engine.applyProgram(online, false)
-      worker.send({ type: 'applyProgram', source: online, warm: false, seq: ++seq })
-      const rustOnline = await worker.receive('programApplied')
-      assert.equal(jsOnline, true)
-      assert.equal(rustOnline.accepted, true)
+      await run.step(30)
+      atThirty = values()
+      // One scan each 10 ms. The first follows the first step, so 29 steps of 1/60 s hold 48.
+      assert.ok(Math.abs(atThirty.scans - 48) <= 1, atThirty.scans + ' scans')
+      assert.deepEqual([atThirty.count, atThirty.saved], [atThirty.scans, atThirty.scans])
 
-      await stepTo(60)
-      // Incompatible layout edit is rejected both online and warm.
-      const jsRejected = engine.applyProgram(incompatible, false)
-      worker.send({ type: 'applyProgram', source: incompatible, warm: false, seq: ++seq })
-      const rustRejected = await worker.receive('programApplied')
-      assert.equal(jsRejected, false)
-      assert.equal(rustRejected.accepted, false)
+      // An edit takes effect after the scans of the step under way.
+      assert.equal(await apply(online, false), true)
+      await run.step(1)
+      const edited = values()
+      assert.equal(edited.count, edited.scans)
+      await run.step(29)
+      const atSixty = values()
+      let scans = atSixty.scans - edited.scans
+      assert.deepEqual([atSixty.count, atSixty.saved], [edited.count + 10 * scans, edited.saved + 2 * scans])
 
-      const jsWarmRejected = engine.applyProgram(incompatible, true)
-      worker.send({ type: 'applyProgram', source: incompatible, warm: true, seq: ++seq })
-      const rustWarmRejected = await worker.receive('programApplied')
-      assert.equal(jsWarmRejected, false)
-      assert.equal(rustWarmRejected.accepted, false)
+      // A changed layout is refused either way.
+      assert.equal(await apply(incompatible, false), false)
+      assert.equal(await apply(incompatible, true), false)
+      // A warm edit keeps the RETAIN variable and starts the other again.
+      assert.equal(await apply(warm, true), true)
+      await run.step(1)
+      const warmed = values()
+      assert.equal(warmed.count, 0)
+      assert.ok([2, 4].includes(warmed.saved - atSixty.saved), 'one or two scans of the old program come first')
+      await run.step(59)
+      const later = values()
+      scans = later.scans - warmed.scans
+      assert.ok(Math.abs(scans - 98) <= 1, scans + ' scans')
+      assert.deepEqual([later.count, later.saved], [100 * scans, warmed.saved + 5 * scans])
 
-      // Compatible warm edit keeps RETAIN Saved while resetting non-retained Count.
-      const jsWarm = engine.applyProgram(warm, true)
-      worker.send({ type: 'applyProgram', source: warm, warm: true, seq: ++seq })
-      const rustWarm = await worker.receive('programApplied')
-      assert.equal(jsWarm, true)
-      assert.equal(rustWarm.accepted, true)
+      run.send({ type: 'writePlcVars', values: { 'Main.Label': 'batch-42' } })
+      await run.step(10)
+      assert.equal(run.plc.watch['Main.Label'], 'batch-42')
 
-      await stepTo(120)
-      // String PLC write mid-run.
-      const writeMsg = { type: 'writePlcVars', values: { 'Main.Label': 'batch-42' } }
-      engine.input(writeMsg)
-      worker.send(writeMsg)
-      await stepTo(130)
-      assert.equal(worker.frame.plc.watch['Main.Label'], 'batch-42')
-      assert.equal(engine.controller.snapshot().watch['Main.Label'], 'batch-42')
+      run.send({ type: 'stopProgram' })
+      assert.equal((await run.expect('plcCapabilities')).plc, false)
+      await run.step(10)
+      run.send({ type: 'runProgram', runs: [{ controller: null, source: baseSource, periodSec: 0.01 }] })
+      assert.equal((await run.expect('plcCapabilities')).plc, true)
+      // A scene with no products to push runs on the lane solver.
+      log = { ...await run.step(40), physics: run.ready.guided ? 'industrial' : 'rust' }
+      const again = run.plc.watch
+      assert.ok(Math.abs(again['Main.Count'] - 65) <= 1, 'the program starts again: ' + again['Main.Count'])
+      assert.equal(again['Main.Saved'], again['Main.Count'])
+      assert.equal(again['Main.Label'], 'init')
+      assert.equal(log.checks.at(-1).step, 180)
+    } finally { run.close() }
 
-      // Mid-run stopProgram + runProgram re-attach (without precomputed nativePorts).
-      engine.input({ type: 'stopProgram' })
-      worker.send({ type: 'stopProgram' })
-      const stoppedCaps = await worker.receive('plcCapabilities')
-      assert.equal(stoppedCaps.plc, false)
-      await stepTo(140)
-      assert.equal(engine.controller, null)
-
-      const reattach = { type: 'runProgram', runs: [{ controller: null, source: baseSource, periodSec: 0.01 }] }
-      engine.input(reattach)
-      worker.send(reattach)
-      const reattachedCaps = await worker.receive('plcCapabilities')
-      assert.equal(reattachedCaps.plc, true)
-      await stepTo(180)
-      const jsSnap = engine.controller.snapshot()
-      assert.ok(jsSnap.watch['Main.Count'] > 0)
-      assert.ok(jsSnap.watch['Main.Saved'] > 0)
-      assert.equal(worker.frame.plc.watch['Main.Count'], jsSnap.watch['Main.Count'])
-      assert.equal(worker.frame.plc.watch['Main.Saved'], jsSnap.watch['Main.Saved'])
-      assert.equal(worker.frame.plc.watch['Main.Label'], 'init')
-
-      worker.send({ type: 'readRun', seq: ++seq })
-      recordedLog = (await worker.receive('runLog')).log
-      assert.equal(recordedLog.finalWorld, engine.world.stateHash())
-      assert.equal(recordedLog.checks.at(-1).step, 180)
-      assert.equal(recordedLog.checks.at(-1).plc, engine.controllerDigest(true))
-      await worker.finish()
-    } finally {
-      worker.close()
-      engine.dispose()
-    }
-
-    // Native replay review -> seek -> branchStart -> branchSource -> branchAdvance vs JS ReplayBranch.
-    const fullLog = { ...recordedLog, hz: 60, physics: plan.guided ? 'industrial' : 'rust', scene: project.scene }
-    const cursor = new ReplayCursor(fullLog, factory)
-    const branch = new ReplayBranch(cursor)
-    const review = openWorker(exe)
-    try {
-      const seekStep = 30
-      const jsSeek = cursor.seek(seekStep / 60, ['Count', 'Saved'])
-      assert.equal(jsSeek.states[0].verified, true)
-
-      const { scene, ...logData } = fullLog
-      review.send({ type: 'review', step: seekStep, hz: 60, plan, scene, log: logData })
-      const rustSeek = await review.receive('frame')
-      assert.equal(rustSeek.step, seekStep)
-      assert.equal(rustSeek.checkpoint.world, jsSeek.worldHash)
-      assert.equal(rustSeek.checkpoint.plc, jsSeek.plcHash)
-
-      const jsStart = branch.run({ start: seekStep, variables: ['Main.Count', 'Main.Saved'] })
-      review.send({ type: 'branchStart', step: seekStep })
-      const rustStart = await review.receive('branchFrame')
-      assert.equal(rustStart.step, jsStart.step)
-      assert.ok(jsStart.watch['Main.Count'] > 0)
-      assert.equal(rustStart.plc.watch['Main.Count'], jsStart.watch['Main.Count'])
-      assert.equal(rustStart.plc.watch['Main.Saved'], jsStart.watch['Main.Saved'])
-
-      const jsSource = branch.run({ source: online })
-      review.send({ type: 'branchSource', source: online })
-      const rustSource = await review.receive('branchFrame')
-      assert.equal(rustSource.accepted, jsSource.accepted)
-      assert.equal(rustSource.accepted, true)
-
-      const jsAdv = branch.run({ advance: 30 })
-      review.send({ type: 'branchAdvance', steps: 30 })
-      const rustAdv = await review.receive('branchFrame')
-      assert.equal(rustAdv.step, jsAdv.step)
-      assert.ok(jsAdv.watch['Main.Count'] > jsStart.watch['Main.Count'] + 100)
-      assert.equal(rustAdv.plc.watch['Main.Count'], jsAdv.watch['Main.Count'])
-      assert.equal(rustAdv.plc.watch['Main.Saved'], jsAdv.watch['Main.Saved'])
-    } finally {
-      review.close()
-      branch.dispose()
-      cursor.dispose()
+    for (const review of [openWorker(exe), await openBrowserWorld(vite)]) {
+      try {
+        review.send({ type: 'review', rebind: true, ...start, step: 30, log })
+        const seek = await review.receive('frame')
+        assert.equal(seek.step, 30)
+        review.send({ type: 'branchStart', step: 30 })
+        const first = await review.receive('branchFrame')
+        assert.equal(first.step, 30)
+        assert.equal(first.plc.watch['Main.Count'], atThirty.count)
+        assert.equal(first.plc.watch['Main.Saved'], atThirty.saved)
+        review.send({ type: 'branchSource', source: online })
+        assert.equal((await review.receive('branchFrame')).accepted, true)
+        review.send({ type: 'branchAdvance', steps: 1 })
+        const { watch: before } = (await review.receive('branchFrame')).plc
+        review.send({ type: 'branchAdvance', steps: 29 })
+        const last = await review.receive('branchFrame')
+        assert.equal(last.step, 60)
+        const scans = (last.plc.watch['Main.Count'] - before['Main.Count']) / 10
+        assert.ok(Math.abs(scans - 48) <= 1, scans + ' scans in the branch')
+        assert.equal(last.plc.watch['Main.Saved'], before['Main.Saved'] + 2 * scans)
+      } finally { review.close() }
     }
   } finally {
     await vite.close()

@@ -200,6 +200,17 @@ impl Worker {
         if msg["type"] == "rest" {
             return Browser::post(self.rest.command(&msg, self.browser.catalog())?);
         }
+        if msg["type"] == "catalog" {
+            let packages = msg["packages"].as_array().ok_or("Missing built-in parts")?;
+            let binding = crate::project::oip::catalog::Catalog::new(packages)?.binding()?;
+            return Browser::post(json!({"type":"catalog","binding":binding}));
+        }
+        // The desktop build embeds a compiled line. This answers the plan and starts nothing.
+        if msg["type"] == "plan" {
+            let catalog = serde_json::from_slice(self.browser.catalog())
+                .map_err(|_| "missing world catalog".to_string())?;
+            return Browser::post(json!({"type":"plan","plan":compile_scene(catalog, &msg)?}));
+        }
         if self.review.is_some() || msg["type"] == "review" {
             let review = self.review.get_or_insert_default();
             let (header, poses) = review.command(msg, self.browser.catalog());

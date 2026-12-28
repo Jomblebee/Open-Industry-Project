@@ -1,12 +1,13 @@
-// Change each setting of every shipped part in turn. The desktop engine must
-// run the part without the compatibility worker and end up where the script
-// host does. native-catalog.mjs covers the parts at their default settings.
+// Change each setting of every shipped part in turn. The desktop engine must run the part without the compatibility
+// worker and end where the saved run did (lib/savedRuns.mjs). native-catalog.mjs covers the parts at their default
+// settings, in both builds of the engine.
 //
 //   node scripts/native-settings.mjs [--debug] [--exe <oip-headless>] [--part <id>] [--shard 1/3]
 import { createServer } from './lib/cliVite.mjs'
 import { lockDownForParts } from './lib/cliLockdown.mjs'
 import { declareBuiltIns } from './lib/builtIns.mjs'
 import { bakeFolder } from './lib/projectLibrary.mjs'
+import { savedRuns } from './lib/savedRuns.mjs'
 import { openWorker } from '../apps/native/headless/worker-client.mjs'
 import { existsSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -24,20 +25,18 @@ if (!existsSync(exe)) throw Error('Build the Rust host with npm run native:headl
 const only = option('--part')
 const [shard, shards] = (option('--shard') ?? '1/1').split('/').map(Number)
 
+const saved = savedRuns('settings')
 const vite = await createServer()
 const load = name => vite.ssrLoadModule('/src/' + name + '.ts')
 try {
   await lockDownForParts(vite)
   const { packages } = await declareBuiltIns(vite)
-  const { clearPackages, getPackage, registerPackage } = await load('core/parts/partRegistry')
+  const { getPackage, registerPackage } = await load('core/parts/partRegistry')
   const { definitionsUsedBy } = await load('core/parts/partPackage')
   const { packageParamSpecs } = await load('core/packageParams')
-  const { hiddenParamArgs, paramArgValue } = await load('core/parts/partParamArgs')
+  const { paramArgValue } = await load('core/parts/partParamArgs')
   const { SCENE_VERSION } = await load('core/types/index')
   const { nativeScene } = await load('sim/nativeScene')
-  const { prepareNativeWorld } = await load('sim/nativeWorldPlan')
-  const { SimWorld } = await load('sim/world')
-  const contacts = await (await load('sim/contactModule')).default()
 
   const parts = [...packages]
   for (const root of ['examples/oip-script', 'src/sim/fixtures/containers']) {
@@ -83,26 +82,22 @@ try {
   const cases = []
   const part = (id, packageId, extra) =>
     ({ id, type: 'part', packageId, params: {}, position: [0, 0.8, 0], rotationY: 0, ...extra })
-  // A planned case runs from the plan the sandbox builds. The engine compiles the others itself.
-  const add = (name, planned, ...scene) => {
+  const add = (name, ...scene) => {
     if (only && scene[0].packageId !== only) return
     // The test spawner below borrows its settings from the box spawner, so its `item` is not known to name a product.
     const packages = definitionsUsedBy(scene, getPackage, scene.flatMap(p => p.params.item ?? []))
-    cases.push({ name, planned, scene: { version: SCENE_VERSION, parts: scene, packages } })
+    cases.push({ name, scene: { version: SCENE_VERSION, parts: scene, packages } })
   }
-  add('tilted belt', false, part('unit', 'oip.belt-conveyor', { rotationX: 0.1 }))
+  add('tilted belt', part('unit', 'oip.belt-conveyor', { rotationX: 0.1 }))
   for (const pkg of parts) {
     const unit = part('unit', pkg.id)
-    add(pkg.id, false, unit)
-    add(pkg.id + ' turned', false, { ...unit, rotationY: 0.3 })
+    add(pkg.id, unit)
+    add(pkg.id + ' turned', { ...unit, rotationY: 0.3 })
     for (const spec of packageParamSpecs(pkg)) {
       for (const value of changes(spec)) {
         const params = { [spec.key]: value }
         const setting = spec.key + '=' + JSON.stringify(value)
-        const name = pkg.id + ' ' + setting.slice(0, 60)
-        add(name, false, { ...unit, params })
-        if (packages.includes(pkg) && !hiddenParamArgs(unit, params).length)
-          add(name + ' from a plan', true, { ...unit, params })
+        add(pkg.id + ' ' + setting, { ...unit, params })
       }
     }
   }
@@ -125,8 +120,7 @@ try {
     'an area of soft parcels': { productSettings: soft, releaseFrom: 'area', areaLength: 2, areaWidth: 2, perRelease: 9 },
   })) {
     const feed = part('unit', 'oip.box-spawner', { position: [0, 1.6, 0], params: { ...params, boxesPerMinute: 120 } })
-    add('box spawner with ' + name, false, feed)
-    add('box spawner with ' + name + ' from a plan', true, feed)
+    add('box spawner with ' + name, feed)
   }
   // A script's own spawner releases through the same queue.
   registerPackage({ ...getPackage('oip.box-spawner'), id: 'test.dump', origin: undefined, behavior: `oip Dump {
@@ -148,50 +142,21 @@ try {
     ['tumbled pallets', 'offsetTo: "underside"', { item: 'oip.pallet', tumble: true }],
   ]) {
     registerPackage({ ...getPackage('test.dump'), behavior: behavior.replace('OPTIONS', options) }, true)
-    add('script spawner with ' + name, false, part('unit', 'test.dump', { position: [0, 1.6, 0], rotationY: 0.3, params }))
+    add('script spawner with ' + name, part('unit', 'test.dump', { position: [0, 1.6, 0], rotationY: 0.3, params }))
   }
 
-  // Binding a plan replaces the page's part registry, so one case uses it at a time.
-  let turn = Promise.resolve()
-  const alone = work => {
-    const result = turn.then(work)
-    turn = result.catch(() => {})
-    return result
-  }
-
-  function reference(scene) {
-    // Only the scene's own definitions. One that is missing then fails every time, whichever case ran before.
-    clearPackages()
-    for (const pkg of scene.packages) registerPackage(pkg, true)
-    const world = new SimWorld(contacts, scene, { hz: 60 })
-    try {
-      for (let i = 0; i < STEPS; i++) world.step()
-      return world.stateHash()
-    } finally { world.dispose() }
-  }
-
-  async function run({ planned, scene }) {
-    const commands = [{ type: 'setPaused', paused: true }]
+  async function run({ name, scene }) {
     const worker = openWorker(exe)
     try {
-      if (planned) {
-        const plan = await alone(() => prepareNativeWorld({ type: 'start', scene, hz: 60 }, commands))
-        if (!plan) return 'has no plan'
-        worker.send({ type: 'init', plan, commands, recordInputs: true })
-      } else worker.send({ type: 'compile', scene: nativeScene(scene, true), hz: 60, commands, recordInputs: true })
-      const refusal = await worker.receive('ready').then(m => { worker.guided = m.guided }, e => e.message.split('\n')[0])
+      worker.send({ type: 'compile', scene: nativeScene(scene, true), hz: 60, commands: [{ type: 'setPaused', paused: true }], recordInputs: true })
+      const refusal = await worker.receive('ready').then(() => {}, e => e.message.split('\n')[0])
       if (refusal) return 'is refused: ' + refusal
       worker.send({ type: 'step', steps: STEPS, seq: 1 })
       await worker.receive('stepped')
-      // The lane solver has its own state. native-catalog.mjs checks it.
-      if (worker.guided) return
       worker.send({ type: 'readRun', seq: 2 })
-      const { log } = await worker.receive('runLog')
-      const expected = await alone(() => reference(scene))
-      const actual = log.checks.find(c => c.step === STEPS)?.world
-      if (actual !== expected) return 'ends in a different state from the script host after ' + STEPS + ' steps'
+      saved.check(name, (await worker.receive('runLog')).log.finalWorld)
     } catch (error) {
-      return error.message
+      return error.message.split('\n')[0]
     } finally { worker.close() }
   }
 
@@ -208,4 +173,5 @@ try {
   for (const line of failures.sort()) console.error('FAIL', line)
   console.log(cases.length - failures.length, 'of', cases.length, 'settings run on the desktop engine')
   if (!cases.length || failures.length) process.exitCode = 1
+  else saved.finish({ partial: !!only || shards > 1 })
 } finally { await vite.close() }

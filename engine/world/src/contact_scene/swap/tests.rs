@@ -486,3 +486,29 @@ fn a_changed_magazine_keeps_its_stock_and_a_moved_one_lets_it_go() {
         "{left:?}"
     );
 }
+
+#[test]
+fn a_scaled_magazine_holds_and_drops_its_stock_at_the_scaled_places() {
+    let pkg = json!({"id":"test.magazine","name":"Magazine","format":1,
+        "behavior":"oip Magazine { param scale: number = 2; passive; }",
+        "geometry":{"kind":"rig","joints":[],"links":[
+            {"name":"mag","shape":{"kind":"frame"},"offset":[0.25,1,0],
+                "grip":{"zone":{"size":[0.18,0.09,0.12]}},
+                "array":{"copies":3,"step":[0,0.42,0],"posable":true},
+                "magazine":{"part":"oip.box","out":"down","travel":0.44,"startsFull":true}}]}});
+    let machine = json!({"type":"part","id":"mag","packageId":"test.magazine",
+        "position":[0,0,0],"rotationY":0,"params":{}});
+    let mut run = project(json!([machine]), json!([pkg]));
+    run.seconds(1.);
+    let stock = |run: &Run| -> Vec<[f64; 2]> {
+        let boxes = run.world.cargo.boxes.iter();
+        boxes.map(|b| [f64::from(b.pose[0]), f64::from(b.pose[1])]).collect()
+    };
+    let held = stock(&run);
+    assert_eq!(held.len(), 3, "{held:?}");
+    for (i, at) in held.iter().enumerate() {
+        // Twice the authored offset and step, held against gravity.
+        let height = 2. * (1. + 0.42 * i as f64);
+        assert!((at[0] - 0.5).abs() < 0.001 && (at[1] - height).abs() < 0.001, "{held:?}");
+    }
+}

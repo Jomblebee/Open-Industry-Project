@@ -108,7 +108,8 @@ The [Rust world](native-world.md) schedules the tasks, holds the forces and move
 compiled by the app. On the desktop and in `oip-headless` the module runs in Wasmtime, which interrupts it at the time
 limit ([native.rs](../engine/plc-host/src/module/native.rs)). In a browser it runs on a worker of its own, and the
 world's worker waits for each answer and ends that worker at the limit
-([moduleHost.ts](../src/plc/moduleHost.ts)). `node --test apps/native/headless/module.test.mjs` holds both to the same values, faults and
+([moduleHost.ts](../src/plc/moduleHost.ts)). Commands run in Node (`npm run test-project`, the standalone test
+runner) run it on their own thread with no limit, so a scan that never returns ends with the command. `node --test apps/native/headless/module.test.mjs` holds both to the same values, faults and
 checksums at every step as the script worker's host.
 
 A module takes the place of the default controller's program. Other controllers the simulator runs scan beside it from
@@ -121,7 +122,6 @@ controller:
 - a project with JavaScript parts, or a layout or an edit the Rust world does not take
 - a page that is not cross-origin isolated, since ending a worker needs shared memory. It refuses the module
 - the `plcthread`, `physicsraw`, `perfparts` and `world=worker` diagnostics
-- `npm run test-project` and the standalone test runner, which run in Node
 
 ## The manifest
 

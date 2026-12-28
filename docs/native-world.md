@@ -253,14 +253,13 @@ catalog. That executable can also run the embedded layout without a file.
 ## Ownership
 
 [The exporter](../scripts/native-world.mjs) loads a project under the part
-sandbox. The [shared binding pass](../src/sim/nativeWorldPlan.ts) produces
+sandbox and has the browser build of this engine compile its scene. The plan holds
 contact body descriptors, deck slots, beam and zone definitions, rig bindings,
 initial cargo and controller source. The export also includes the authored
 placements, signatures of their package definitions and a catalog of verified
-conveyor components. [The catalog builder](../scripts/lib/nativeContactCatalog.ts)
-also captures each installed part at the origin before its first physics
-step. The compiler verifies port substitutions against a second binding to
-exclude tags that change the device layout.
+conveyor components. [The catalog builder](../scripts/build-world-catalog.mjs)
+gives each installed package's manifest and script to the engine, which compiles the part at the origin with the
+same [compiler](../engine/world/src/project/oip/catalog.rs) it uses for a project's own parts.
 
 At Play the desktop and [linked browser worker](unified-engine.md#browser-worker-selection)
 send the current placements, package signatures and the editor's checked I/O
@@ -328,7 +327,8 @@ a compound shape. The rig's solid links in their rest poses determine both
 the collider and its sensor volumes. Cylinders stay round. The open tote uses
 the same [foot, floor and wall dimensions](../engine/cargo-geometry/src/tote.rs)
 in the editor and in standalone projects. `node scripts/native-catalog.mjs --containers`
-compares the three container fixtures at default and edited settings across hosts.
+runs the three container products at default and edited settings in both builds and checks that each comes to rest on
+the floor.
 
 Box and pallet feeds support fixed and randomized intervals. A rate of zero
 holds the feed and keeps its count output available. Variable feeds use
@@ -367,17 +367,15 @@ and the pose of a moving vehicle. Each part has one cargo creation budget.
 The spawner or feed runs first, then the magazines in link order.
 The queue retains items that did not fit.
 
-A fixed station with additional links, a custom feed product, a magazine on
-a scaled robot or an independent servo outside a supported controller can
-require an editor binding. Compare the editor and Rust bindings with these commands.
+A magazine's stock keeps its own size on a scaled part, and its place in the
+part scales with the part.
 
-```powershell
-cargo test --manifest-path engine/world/Cargo.toml project::rig::tests -- --include-ignored
-cargo test --manifest-path engine/world/Cargo.toml compare_edited_controller_bindings -- --ignored
-```
+A fixed station with additional links, a custom feed product or an independent
+servo outside a supported controller can require an editor binding.
 
-Compare automatic solver selection, the contact layout and simulation
-checkpoints with `node scripts/verify-world-conveyors.mjs`. This includes
+`node scripts/verify-world-conveyors.mjs` runs about 115 placements in both builds
+and holds them to their [saved runs](#saved-runs). A scene the lane solver takes also
+runs in contact physics. This includes
 renamed catalog controllers, guard openings, overlapping stairwells,
 roller skew, encoder settings and rates above 60 Hz.
 
@@ -597,29 +595,42 @@ out of memory, append `-j 1` to the Cargo command to link one test
 executable at a time.
 
 The first command builds the standalone executable and runs the embedded
-demo. It compares every one-second checkpoint and the final step against
-two hosts in Node. The linked Wasm world reads the project archive and
-builds its own scene. The script worker runs the editor plan with the
-individual Wasm modules. A second run checks Start, Stop, emergency stop,
+demo. It compares every one-second checkpoint and the final step with the
+browser build, which reads the project archive and builds its own scene, and
+with the [saved run](#saved-runs). A second run checks Start, Stop, emergency stop,
 reset and two gate operations. The pipe test also checks paused
-publication and host transfer. The guided test checks Jam Detection against
-the Wasm engine before and after moving the eye and changing belt speed.
+publication and host transfer. The guided test runs Jam Detection in
+both builds before and after moving the eye and changing belt speed.
 It also checks that an unknown parameter or edited package requests a fresh
-binding. The catalog test places each of the 39 default definitions and
-all [OIP Script examples](../examples/oip-script/) individually and compares world hashes at 60 and
-120 ticks. It also compares live and replayed checkpoints before and after
+binding. The catalog test places each catalog definition, all
+[OIP Script examples](../examples/oip-script/) and eight edited machines individually and compares
+both builds for 120 ticks. It also compares live and replayed checkpoints before and after
 a backward seek for an accumulating line and interlocked feeders with a
 separate or shared sink. A fourth line moves a box with the gripper.
 The project test compares native folder runs with archived and JSON
-snapshots opened in Wasm. It checks assertion times, simulation and PLC
-hashes, and experiment results against the editor runner. It also opens
+snapshots opened in Wasm: assertion times, simulation and PLC
+hashes, and experiment results. It also opens
 the shipped Jam FBD, Gantry SFC and Carton Transfer archives on both targets
 and compares all five saved tests. Feeder and Receiver also run separately
 from their machine files for 120 steps. The experiments exercise a
 deliberately failing check. The controls test
 checks dynamic cargo, tag I/O and sensors alongside the exact ordered input
-log. Jam Detection exercises the guided layout with a Start pulse. The
-executable itself never loads a reference run.
+log. Jam Detection exercises the guided layout with a Start pulse.
+
+### Saved runs
+
+Two builds that agree can still both be wrong after a change to the engine, so the
+checks also hold a run to the one saved in `engine/world/saved-runs/`
+([savedRuns.mjs](../scripts/lib/savedRuns.mjs)). A saved run is a list of checkpoint hashes. It says that a run
+changed and not which one is right. The tests beside it state positions, speeds and
+times in physical units.
+
+When a change is meant to move a run, check the new motion in those units first. Then
+save the runs of that check and commit the file with the change:
+
+```powershell
+$env:OIP_SAVE_RUNS = '1'; node scripts/native-catalog.mjs; Remove-Item Env:OIP_SAVE_RUNS
+```
 
 To include an existing browser capture and repeat the timing comparison,
 run the following from the repository root. Each trial gets a fresh Rust
@@ -634,11 +645,10 @@ outputs through `World::frames` and PLC outputs through `World::outputs`.
 Consumers can read those between steps without requesting the JSON dump.
 
 `loadMs` includes native world construction and PLC compilation.
-`runMs`, `linkedMs` and `scriptMs` measure the fixed steps and checkpoint
-generation in the executable, linked Wasm and script worker respectively.
+`runMs` and `linkedMs` measure the fixed steps and checkpoint
+generation in the executable and the linked Wasm.
 The linked measurement advances in batches ending at each input or check.
-The check compares scan counts too. With `--project`, this command
-compares the exported layout to the script worker. Use
+The check compares scan counts too. Use
 `node scripts/native-projects.mjs` for direct project file comparisons.
 Timing excludes final dumps, printing, process launch, rendering, editor
 work and real-time pacing. For the factory benchmark,

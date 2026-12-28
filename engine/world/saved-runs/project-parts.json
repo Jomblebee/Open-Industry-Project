@@ -1,0 +1,20 @@
+{
+"a turned deck after 1 s":{"checks":[[60,-1353702532,null]],"end":[60,-1353702532]},
+"a turned deck after 3 s":{"checks":[[60,-1353702532,null],[120,1900575209,null],[180,-648463898,null]],"end":[180,-648463898]},
+"copy of belt-conveyor":{"checks":[[60,1320873336,null],[120,-2041997863,null]],"end":[120,-2041997863]},
+"copy of chain-transfer":{"checks":[[60,-235270605,null],[120,-796397445,null]],"end":[120,-796397445]},
+"copy of curved-conveyor":{"checks":[[60,1098110888,null],[120,165480766,null]],"end":[120,165480766]},
+"copy of curved-roller-conveyor":{"checks":[[60,-1500971280,null],[120,-108414733,null]],"end":[120,-108414733]},
+"copy of diverter":{"checks":[[60,2102507554,null],[120,-1625736727,null]],"end":[120,-1625736727]},
+"copy of light-curtain":{"checks":[[60,-1994629482,null],[120,485005560,null]],"end":[120,485005560]},
+"copy of spur-conveyor":{"checks":[[60,-1666600108,null],[120,2083476674,null]],"end":[120,2083476674]},
+"copy of spur-roller-conveyor":{"checks":[[60,341926088,null],[120,-1299535026,null]],"end":[120,-1299535026]},
+"grid":{"checks":[[60,-212756233,null],[120,-2068334868,null]],"end":[120,-2068334868]},
+"rollers":{"checks":[[60,58433944,null],[120,-1204067415,null]],"end":[120,-1204067415]},
+"slope":{"checks":[[60,-1598330754,null],[120,970664755,null]],"end":[120,970664755]},
+"spur":{"checks":[[60,724683199,null],[120,206379463,null]],"end":[120,206379463]},
+"spur beside belts":{"checks":[[60,1714365411,null],[120,-2122216670,null]],"end":[120,-2122216670]},
+"swept":{"checks":[[60,1661762901,null],[120,-1714492508,null]],"end":[120,-1714492508]},
+"swept beside belts":{"checks":[[60,990348483,null],[120,-170459000,null]],"end":[120,-170459000]},
+"world":{"checks":[[60,-456198408,null],[120,-1614104321,null]],"end":[120,-1614104321]}
+}

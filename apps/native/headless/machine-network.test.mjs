@@ -1,11 +1,10 @@
-// Compare distributed machine PLC execution and checkpoints between the browser
-// engine and the standalone Rust worker across stop/start/disconnect/restart.
+// Machine PLCs that stop, start, lose their network and restart, in the desktop and browser builds.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { createServer } from '../../../scripts/lib/cliVite.mjs'
 import { lockDownForParts } from '../../../scripts/lib/cliLockdown.mjs'
-import { openWorker } from './worker-client.mjs'
+import { runBoth } from '../../../scripts/lib/worldRun.mjs'
 
 const exe = resolve(import.meta.dirname, '../target/release', process.platform === 'win32' ? 'oip-headless.exe' : 'oip-headless')
 
@@ -16,7 +15,7 @@ Count := Count + 1;
 Ready := TRUE;
 END_PROGRAM`
 
-test('distributed machine PLCs and controls match browser PLC and world hashes', {
+test('a machine PLC scans only while it runs, and its peer reads its last value only while connected', {
   timeout: 60000,
 }, async () => {
   const vite = await createServer()
@@ -27,9 +26,8 @@ test('distributed machine PLCs and controls match browser PLC and world hashes',
     const { sceneToProject } = await load('src/core/project/project')
     const { createPart } = await load('src/core/scene/scene')
     const { SCENE_VERSION } = await load('src/core/types/index')
-    const { projectPhysics } = await load('src/sim/projectPhysics')
-    const { prepareNativeWorld } = await load('src/sim/nativeWorldPlan')
-    const { projectControllers, startProject } = await load('src/sim/projectRuntime')
+    const { nativeScene } = await load('src/sim/nativeScene')
+    const { plcConfig } = await load('scripts/lib/nativeWorldPlc')
 
     const line = sceneToProject(
       { version: SCENE_VERSION, parts: [createPart('group', 'cell', [0, 0, 0])] },
@@ -43,69 +41,43 @@ test('distributed machine PLCs and controls match browser PLC and world hashes',
       }, undefined, 60,
     )
 
-    const physics = await projectPhysics()
-    const engine = startProject(physics(line), line, true)
-    const { programs: runs } = projectControllers(line.scene, line.stProgram, line.controller, line.stScanMs ?? 10)
-    const start = { type: 'start', scene: line.scene, hz: 60, recordInputs: true }
-    const initCommands = [
-      { type: 'runProgram', runs },
-      { type: 'setPaused', paused: true },
-    ]
-    const plan = await prepareNativeWorld(start, initCommands)
-    assert.ok(plan, 'expected distributed machine PLC project to bind natively')
-
-    const worker = openWorker(exe)
+    const { commands, ports } = plcConfig(line)
+    const run = await runBoth(vite, exe, { scene: nativeScene(line.scene, true), hz: 60, commands, ports })
     try {
-      worker.send({ type: 'init', plan, scene: line.scene, commands: initCommands, recordInputs: true })
-      const ready = await worker.receive('ready')
-      assert.ok(ready.plc)
-
-      let seq = 0
-      const stepTo = async target => {
-        const delta = target - engine.world.stepCount
-        for (let i = 0; i < delta; i++) engine.step()
-        worker.send({ type: 'step', steps: delta, seq: ++seq })
-        assert.equal((await worker.receive('stepped')).steps, delta)
+      assert.ok(run.ready.plc)
+      const after = async (steps, action, name = 'ReceiverPLC') => {
+        if (action) run.send({ type: 'controlMachinePlc', name, action })
+        await run.step(steps)
+        const { watch } = run.plc
+        return { receiver: watch['Receiver.Count'], line: watch['Line.Count'], ready: watch['Line.PeerReady'] }
       }
-      const command = (action, name = 'ReceiverPLC') => {
-        const msg = { type: 'controlMachinePlc', name, action }
-        engine.input(msg)
-        worker.send(msg)
-      }
+      /** Steps last 1/60 s and scans 10 ms, so a phase can hold one scan more or less. */
+      const scanned = (count, steps, what) => assert.ok(Math.abs(count - steps / 0.6) <= 1, what + ': ' + count + ' scans')
 
-      await stepTo(12)
-      command('stop')
-      await stepTo(24)
-      command('start')
-      await stepTo(30)
-      command('disconnect')
-      await stepTo(42)
-      command('connect')
-      await stepTo(48)
-      command('restart')
-      await stepTo(54)
-      command('stop', PROJECT_PLC)
-      await stepTo(60)
-
-      const jsState = engine.controller.snapshot()
-      const rustPlc = worker.frame.plc
-      assert.deepEqual(rustPlc.machinePlcs, jsState.machinePlcs)
-      assert.equal(rustPlc.watch['Receiver.Count'], jsState.watch['Receiver.Count'])
-      assert.equal(rustPlc.watch['Line.PeerReady'], jsState.watch['Line.PeerReady'])
-
-      worker.send({ type: 'readRun', seq: ++seq })
-      const { log } = await worker.receive('runLog')
-      assert.equal(log.finalWorld, engine.world.stateHash())
-      assert.deepEqual(log.checks, [{
-        step: 60,
-        plc: engine.controllerDigest(true),
-        world: engine.world.stateHash(),
-      }])
-      await worker.finish()
-    } finally {
-      worker.close()
-      engine.dispose()
-    }
+      const start = await after(12)
+      // The first scan follows the first step.
+      scanned(start.receiver, 11, 'both run')
+      scanned(start.line, 11, 'both run')
+      assert.equal(start.ready, true)
+      // A command takes effect after the scans of the step under way.
+      const stopping = await after(1, 'stop')
+      scanned(stopping.receiver - start.receiver, 1, 'the last step before the stop')
+      const stopped = await after(12)
+      assert.equal(stopped.receiver, stopping.receiver, 'a stopped PLC does not scan')
+      scanned(stopped.line - stopping.line, 12, 'the other goes on')
+      const started = await after(6, 'start')
+      const apart = await after(12, 'disconnect')
+      scanned(apart.receiver - started.receiver, 12, 'a PLC without its network goes on')
+      const joined = await after(6, 'connect')
+      assert.equal(joined.ready, true)
+      const restarted = await after(6, 'restart')
+      scanned(restarted.receiver, 5, 'a restart clears the count')
+      const halting = await after(1, 'stop', PROJECT_PLC)
+      const last = await after(6)
+      assert.equal(last.line, halting.line, 'the project PLC is stopped')
+      scanned(last.receiver - halting.receiver, 6, 'the machine PLC goes on')
+      assert.equal(run.log.end, 62)
+    } finally { run.close() }
   } finally {
     await vite.close()
   }

@@ -495,7 +495,7 @@ Supported projects run in the linked Rust world, including `--trace`, `--context
 Use a named trace such as `--trace 'Totals[9999]'` to follow a specific element of a large PLC array.
 `--trace all` lists the public tag table, including block outputs. PLC arrays longer than 512 elements
 remain accessible by name and individual tags published by parts still appear.
-The script host runs tests that need JavaScript callbacks, and a controller module from the command line. Both paths return
+The script host runs tests that need JavaScript callbacks. Both paths return
 the same trace and cargo formats. The JSON report sets `timing.linked` for linked runs.
 
 **Tests that would take long run several at a time**, each on a worker thread that opens the folder again

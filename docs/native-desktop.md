@@ -58,7 +58,7 @@ On Linux and macOS, leave `.exe` off the program names below.
 | `npm run native:package` | Package the staged Windows release as MSIX with the Windows SDK. See [native services](native-services.md) for signing and updates. |
 | `npm run native:headless` | Compile the palletizer and run 90 simulated seconds in the standalone Rust executable. |
 | `npm run native:headless:build` | Embed the compiled palletizer in `apps/native/target/release/oip-headless.exe`. |
-| `npm run native:headless:verify` | Compare world and PLC checkpoints against the Wasm engine and operate six controls. |
+| `npm run native:headless:verify` | Compare world and PLC checkpoints with the browser build and the saved run, and operate six controls. |
 | `.\apps\native\target\desktop\oip-headless.exe --project examples/projects/jam-detect --steps 120` | Simulate a project without the editor or Node. Print timing, solver counts and recording checkpoints as JSON. |
 | `npm run native:plc-demo` | Export the editor's configured palletizer to `apps/native/target/demo-plc.st` and run 9,000 scheduler ticks in the standalone Rust scanner. Inputs stay at their initial values. |
 | `node --test apps/native/headless/plc.test.mjs` | Compare native PLC memory and sampled values with Wasm after a release build. |
@@ -115,7 +115,7 @@ both phases and excludes process startup.
 
 After a release build, run [`node scripts/native-projects.mjs`](../scripts/native-projects.mjs)
 to compare saved checks, flow events and final world and controller
-checkpoints across the CLI, linked Wasm and script-capable test runner.
+checkpoints across the CLI, the browser build and the [saved runs](native-world.md#saved-runs).
 
 ### Build and runtime files
 
@@ -775,7 +775,7 @@ rows, PLC counters, pause, inspection, operator input and recording cutoff.
 The [headless comparison](../scripts/native-world.mjs) runs the palletizer
 and compares world and PLC checkpoints with Wasm. A second run operates
 the Start, Stop, emergency stop and gate controls. The [guided test](../apps/native/headless/guided.test.mjs)
-compares conveyor edits with the browser solver and checks that a mismatched
+compares conveyor edits in both builds and checks that a mismatched
 signature or unsupported parameter requests a new plan.
 
 ```sh

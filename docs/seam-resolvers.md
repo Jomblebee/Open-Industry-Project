@@ -74,8 +74,8 @@ authored openings in arc length. A roller measures openings from its tail. Skewe
 physics. When the guided solver rejects a layout, the contact solver reuses its resolved guard geometry.
 Both bind drive speeds and encoder outputs from the verified component definition. A custom definition
 with the same id keeps its own geometry. Unsupported mixed junctions go to the shared planner.
-Run `node scripts/verify-world-conveyors.mjs` to compare the editor and Rust plans and their simulation
-checkpoints on both solvers.
+Run `node scripts/verify-world-conveyors.mjs` to compare the desktop and browser builds with the
+[saved runs](native-world.md#saved-runs) on both solvers.
 
 **Incremental broad phase.** `createFootprintIndex` ([`footprintGrid.ts`](../src/core/footprintGrid.ts)) keeps
 the buckets between calls. `sync` re-buckets only parts whose ref changed, and bumps a **version on every cell it

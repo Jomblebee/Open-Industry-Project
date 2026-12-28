@@ -656,7 +656,9 @@ impl Rig {
             let g = &m.grips[i];
             let mut pose = self.poses[g.link];
             if let (Some(row), Some(copy)) = (g.row, g.copy) {
-                pose = pose.compose(self.rows[row].local[copy]);
+                let mut local = self.rows[row].local[copy];
+                local.p = local.p.map(|x| x * m.scale);
+                pose = pose.compose(local);
             } else if let Some(copy) = g.copy {
                 let p = m.magazine_offset(copy).map(|x| x * m.scale);
                 pose = pose.compose(Pose { p, ..IDENTITY });

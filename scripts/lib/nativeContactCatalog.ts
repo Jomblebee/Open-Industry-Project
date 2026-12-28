@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs'
-import { conveyorEndsOf } from '../../src/core/parts/partGeometry'
 import { canonicalJson } from '../../src/core/canonicalJson'
 import { sha256Hex } from '../../src/core/sha256'
 import { manifestOfPackage, type PartPackage } from '../../src/core/parts/partPackage'
@@ -9,13 +8,11 @@ import { compileScript } from '../../src/core/parts/oipBackend'
 import type { DrawProgram } from '../../src/core/geometry/procedural'
 import { compiledDrawings } from '../../src/core/parts/oipBuiltins.generated'
 import { oipDeclaration } from '../../src/core/parts/oipCompiler'
-import { SCENE_VERSION, type SceneJSON, type SdkPart } from '../../src/core/types'
+import { SCENE_VERSION, type SceneJSON } from '../../src/core/types'
 import { mayCompile } from '../../src/sim/beltProject'
-import initContacts from '../../src/sim/contactModule'
-import { nativeScene, structureSnap } from '../../src/sim/nativeScene'
-import { captureLayout, worldBindings } from '../../src/sim/nativeWorldPlan'
+import { nativeScene, packageSource, structureSnap } from '../../src/sim/nativeScene'
 import { signature } from '../../src/sim/physicsSignature'
-import { SimWorld } from '../../src/sim/world'
+import { openWorld } from '../../src/sim/worldModule'
 
 // The contact templates contain geometry. The Rust component binder can
 // change a device's controls without replacing that geometry.
@@ -93,58 +90,35 @@ function authoredDigest(pkg: PartPackage) {
     holds, cargo, assembly, behavior: pkg.behavior.replace(/\r\n/g, '\n') }))
 }
 
-// Use the same authored source as the editor. The catalog stores local geometry
-// and port references, never simulated state or recorded motion.
-export async function contactCatalog(packages: PartPackage[]) {
-  const module = await initContacts()
+interface CompiledRow { id: string; parts: { kind?: string }[]; cargo: { stock: unknown[] }; poses: number[][]
+  layout: object; ends: number[][]; ports: Record<string, string[]> }
+interface LaneRow { id: string; [key: string]: unknown }
+
+/** The engine compiles every built-in from its source, as it compiles a project's own part. */
+async function compileBuiltIns(packages: PartPackage[]) {
+  let reply: { type: string; binding?: { recipes: LaneRow[]; contact: CompiledRow[]; groundFriction: number; groundHalf: number } } | undefined
+  const world = await openWorld(packet => {
+    const size = new DataView(packet.buffer, packet.byteOffset).getUint32(0, true)
+    reply = JSON.parse(new TextDecoder().decode(packet.subarray(4, 4 + size)))
+  })
+  world.send({ type: 'catalog', packages: packages.map(packageSource) })
+  if (!reply?.binding) throw Error('The engine did not compile the built-in parts')
+  return reply.binding
+}
+
+// The catalog stores local geometry and port references, never simulated
+// state or recorded motion.
+export async function worldCatalog(packages: PartPackage[]) {
   const scene: SceneJSON = { version: SCENE_VERSION, parts: [], packages }
   const identities = nativeScene(scene).packages
-  function compile(part: SdkPart) {
-    const scene: SceneJSON = { version: SCENE_VERSION, parts: [part] }
-    const capture = captureLayout(module)
-    const poses: number[][] = []
-    capture.module.capturePlacement = (p, q) => poses.push([...p, ...q])
-    const world = new SimWorld(capture.module, scene, { hz: 60 })
-    try {
-      const layout = capture.finish(world.contactWorldId)
-      if (poses.length !== layout.bodies.length) throw Error('Incomplete native body placement')
-      const n = Math.max(0, ...layout.decks.map(([, base, count]) => base! + count!))
-      layout.facets.length = n
-      const { parts, cargo } = worldBindings(world, { scene }, layout, null)
-      return { parts, cargo, poses, layout }
-    } finally {
-      world.dispose()
-    }
-  }
-
-  return packages.map((pkg, index) => {
-    const part: SdkPart = { type: 'part', id: 'unit', packageId: pkg.id, position: [0, 0, 0], rotationY: 0, params: {} }
-    const row = compile(part)
+  const { recipes, contact, ...ground } = await compileBuiltIns(packages)
+  const rows = packages.map((pkg, index) => {
+    const { ports: found, ends, id: _, ...row } = contact[index]!
     const defaults = resolvePartParams(pkg.params, {})
-    const ends = conveyorEndsOf(part).map(e => [e.x, e.y, e.z, e.outX, e.outZ])
     const stand = Object.entries(pkg.params).find(([, spec]) => spec.rest === 'surfaceBelow')
     const tagFields = Object.entries(pkg.params).flatMap(([param, spec]) => spec.type === 'tag' ? [{ ...spec, param }] : [])
     const device = deviceBinding(pkg)
-    const ports: Record<string, string[]> = Object.create(null)
-    // Accept a tag substitution only if the complete plan differs exclusively
-    // at the marked string fields. Some bindings add a new component instead.
-    const clean = JSON.stringify(row)
-    for (const { param: name } of tagFields) {
-      if (device?.fields.includes(name)) continue
-      const marker = 'OipNativePort'
-      try {
-        const variant = compile({ ...part, params: { [name]: marker } })
-        const paths: string[] = []
-        function collect(value: unknown, path: string) {
-          if (value === marker) paths.push(path)
-          if (value && typeof value === 'object') {
-            for (const [k, v] of Object.entries(value)) collect(v, path + '/' + k.replaceAll('~', '~0').replaceAll('/', '~1'))
-          }
-        }
-        collect(variant, '')
-        if (paths.length && JSON.stringify(variant, (_, v) => v === marker ? defaults[name] : v) === clean) ports[name] = paths
-      } catch { /* A tag which changes the device layout needs the full compiler. */ }
-    }
+    const ports = Object.fromEntries(Object.entries(found).filter(([name]) => !device?.fields.includes(name)))
     const { commsParam } = manifestOfPackage(pkg)
     const snap = structureSnap(pkg.snap)
     const authored = authoredDigest(pkg)
@@ -161,4 +135,9 @@ export async function contactCatalog(packages: PartPackage[]) {
       draw: row.parts[0]?.kind === 'passive' ? drawingBinding(pkg) : undefined,
       geometry: rig ? pkg.geometry : undefined, mayGuide: mayCompile([signature(pkg)]), ...row }
   })
+  const lanes = recipes.map(recipe => {
+    const { signature, defaults } = rows.find(row => row.id === recipe.id)!
+    return { ...recipe, signature, defaults }
+  })
+  return { recipes: lanes, ...ground, contact: rows }
 }

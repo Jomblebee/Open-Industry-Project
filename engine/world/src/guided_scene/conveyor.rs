@@ -4,7 +4,7 @@ use oip_part_geometry::belt_path::BeltCollider;
 use serde_json::{Value, json};
 
 /// Rows accepted by the same level and inclined deck compiler as the editor.
-pub(super) fn deck(row: &mut Value, bed: &Bed, y: f64) -> Option<()> {
+pub(crate) fn deck(row: &mut Value, bed: &Bed, y: f64) -> Option<()> {
     let pitched = bed.incline != 0. || bed.segments.iter().any(|s| s.tilt_deg != 0.);
     let mut data = Vec::with_capacity(9 * bed.colliders.len());
     if bed.segments.is_empty() {

@@ -1,5 +1,7 @@
 //! Reuse the catalog floor and contact settings. Everything specific to a
 //! project part is derived from its own source and authored rig.
+#[cfg(target_family = "wasm")]
+pub(crate) mod catalog;
 mod controls;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;

@@ -1,10 +1,8 @@
-// Compare the live Rust scene compiler with the editor's contact and guided
-// bindings. The fixture is generated locally from this checkout's catalog.
+// Run conveyors, buildings and machines in many placements in the desktop and browser builds of the Rust world. Both have
+// to agree with each other and with the saved run (lib/savedRuns.mjs). A scene the lane solver takes also runs in
+// general contact physics.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { cargoBin } from './build-engine.mjs'
 import { declareBuiltIns } from './lib/builtIns.mjs'
 import { bakeFolder } from './lib/projectLibrary.mjs'
 import { lockDownForParts } from './lib/cliLockdown.mjs'
@@ -16,6 +14,8 @@ import { stockPlacements } from './lib/stockPlacements.mjs'
 import { motionPlacements } from './lib/motionPlacements.mjs'
 import { stationPlacements } from './lib/stationPlacements.mjs'
 import { branchPlacements } from './lib/branchPlacements.mjs'
+import { savedRuns } from './lib/savedRuns.mjs'
+import { compiledPlan, runBoth } from './lib/worldRun.mjs'
 
 const part = (kind, id, params = {}, position = [0, 0, 0], rotationY = 0) =>
   ({ type: 'part', id, packageId: 'oip.' + kind, position, rotationY, params })
@@ -85,26 +85,28 @@ const scenes = {
   sideRoller: [roller({ length: 4, width: 0.8, skew: 10 }, [2, 0.8, 0]), belt({ segments: [[2.83, 0]], width: 0.8 }, [2, 0.8, 3.325], Math.PI / 2)],
 }
 
-const target = resolve('engine/world/target')
+const exe = resolve('apps/native/target/release', process.platform === 'win32' ? 'oip-headless.exe' : 'oip-headless')
+const saved = savedRuns('placements')
+
+/** A list of 32-bit words, which a plan can hold as packed text. */
+function floats(words) {
+  if (typeof words !== 'string') return new Float32Array(Uint32Array.from(words).buffer)
+  assert.ok(words.startsWith('u32:'))
+  return new Float32Array(Uint8Array.from(Buffer.from(words.slice(4), 'base64')).buffer)
+}
+
 const vite = await createServer()
 try {
   await lockDownForParts(vite)
   const { packages, failures } = await declareBuiltIns(vite)
   if (failures.length) throw Error(JSON.stringify(failures))
   const load = path => vite.ssrLoadModule('/' + path + '.ts')
-  const { nativeGuided } = await load('src/sim/nativeGuided')
   const { nativeScene } = await load('src/sim/nativeScene')
-  const { captureLayout, worldBindings } = await load('src/sim/nativeWorldPlan')
-  const { default: initContacts } = await load('src/sim/contactModule')
-  const { SimWorld } = await load('src/sim/world')
+  const { worldCatalog } = await load('src/sim/webWorld')
   const { SCENE_VERSION } = await load('src/core/types/index')
   const { defaultBuilding } = await load('src/core/scene/scene')
-  const { guidedCatalog } = await load('scripts/lib/nativeGuidedCatalog')
-  const { contactCatalog } = await load('scripts/lib/nativeContactCatalog')
-  const guidance = guidedCatalog()
-  const catalog = { ...guidance, contact: await contactCatalog(packages) }
-  const { registerPackage } = await load('src/core/parts/partRegistry')
-  const examples = []
+  const { definitionsUsedBy } = await load('src/core/parts/partPackage')
+  const { getPackage, registerPackage } = await load('src/core/parts/partRegistry')
   for (const [kind, params] of Object.entries({
     'push-button': { emergencyStop: true, tag: 'Safety' },
     'vision-camera': { tiltDeg: 21, reach: 0.8 },
@@ -123,11 +125,8 @@ try {
     assert.ok(source)
     const pkg = { ...source, id: 'example.' + kind }
     registerPackage(pkg, true)
-    examples.push(pkg)
     scenes['authored-' + kind] = [{ ...part(kind, 'custom', params, [2, 0, -1], 0.37), packageId: pkg.id }]
   }
-  // Keep a stock belt in the button scene so the gate can also force
-  // contact by disabling the catalog's guided recipes.
   scenes['authored-push-button'].push(belt(short, [0.085, 0.8, 0]))
   scenes.authoredFeed = [belt(short, [0.085, 0.8, 0]), {
     ...scenes['authored-box-spawner'][0], position: [0.5, 1.25, 0], rotationY: 0,
@@ -136,10 +135,12 @@ try {
     const { pkg, error } = await bakeFolder(vite, resolve('examples/oip-script', key))
     assert.ok(pkg, error)
     registerPackage(pkg, true)
-    examples.push(pkg)
   }
-  const plan = { hz: 60, binding: { catalog, scene: { version: SCENE_VERSION } } }
-  const module = await initContacts()
+  // Without its lane recipes the catalog gives every scene to general contact physics.
+  const contactOnly = JSON.parse(new TextDecoder().decode(await worldCatalog()))
+  contactOnly.binding.catalog.recipes = null
+  for (const row of contactOnly.binding.catalog.contact) row.mayGuide = false
+  const catalog = new TextEncoder().encode(JSON.stringify(contactOnly))
   const jam = await loadProject(vite, resolve('examples/projects/jam-detect'))
   if (jam.errors) throw Error(jam.errors.join('\n'))
   scenes.jam = jam.project.scene.parts
@@ -164,58 +165,55 @@ try {
   scenes.guidedDock = [dock, ...scenes.measuredBelt]
   scenes.largeHall = [scenes.instrumented[0], warehouse, scenes.instrumented[1]]
   scenes.guidedHall = [belt(short, [0.085, 0.8, 0]), warehouse, feed({}, [0.5, 1.25, 0])]
-  const fixtures = []
+  let guided = 0
   for (const [name, parts] of Object.entries(scenes)) {
-    const used = new Set(parts.map(p => p.packageId))
-    // Include the products used indirectly by feed controls as well.
-    const library = packages.filter(p => used.has(p.id) || guidance.recipes.some(r => r.id === p.id))
-    const authored = examples.filter(p => used.has(p.id))
-    library.push(...authored)
-    const scene = { version: SCENE_VERSION, parts, packages: library }
+    const scene = { version: SCENE_VERSION, parts, packages: definitionsUsedBy(parts, getPackage) }
     const hz = name === 'fastGuided' ? 120 : name === 'fastContact' ? 1000 : 60
-    const req = { scene: nativeScene(scene, authored.length > 0), commands: [], hz }
-    const guided = nativeGuided({ scene, packages: library }, hz, null)
-    const capture = captureLayout(module)
-    const world = new SimWorld(capture.module, scene, { hz })
-    try {
-      const layout = capture.finish(world.contactWorldId)
-      layout.facets.length = Math.max(0, ...layout.decks.map(([, base, count]) => base + count))
-      const contact = worldBindings(world, { scene }, layout, null)
-      if (name === 'instrumented') {
-        assert.equal(guided, undefined)
-        assert.equal(contact.parts[0].drive.fpm, true)
-        assert.equal(contact.parts[0].drive.encoder.encoderKey, 'Encoder')
-        assert.equal(contact.parts[0].drive.encoder.pulseKey, 'Pulse')
-        assert.equal(contact.parts[1].ops[0].tag, 'GateOpen')
-      }
-      if (name === 'measuredBelt') assert.ok(guided?.guided.outputs.names.includes('Travel'))
-      if (name === 'defaultShell') assert.deepEqual(contact.bodyMap.bld_1, [2, 3, 4, 5])
-      if (name === 'guidedDock') {
-        assert.deepEqual(contact.bodyMap.hall, [2, 3, 4, 5, 6, 7])
-        assert.deepEqual(guided.guided.spec.solids.slice(0, 3).map(b => [b.x, b.hx]),
-          [[-14.475, 10.725], [0, 0.75], [14.475, 10.725]])
-      }
-      if (name === 'largeHall' || name === 'guidedHall') {
-        const slab = new Float32Array(Uint32Array.from(layout.bodies[0].words).buffer)
-        assert.equal(slab[21], 78.40111541748047)
-        assert.equal(slab[23], slab[21])
-        assert.equal(contact.bodyMap.warehouse.length, 16)
-        if (name === 'largeHall') assert.equal(guided, undefined)
-        else {
-          const walls = guided.guided.spec.solids.filter(b => b.id === 'warehouse')
-          assert.equal(walls.length, 16)
-          assert.deepEqual(walls[10], { id: 'warehouse', yaw: -0.42, friction: 0.5,
-            x: 11.536479487102481, y: 12.5, z: -55.5090750052628, hx: 0.2, hy: 12, hz: 0.2 })
-        }
-      }
-      fixtures.push({ name, req, guided, contact })
-    } finally {
-      world.dispose()
+    const start = { scene: nativeScene(scene, true), hz }
+    const plan = await compiledPlan(vite, { ...start, commands: [] })
+    const contactPlan = plan.guided ? await compiledPlan(vite, { ...start, commands: [] }, { catalog }) : plan
+    if (name === 'instrumented') {
+      assert.equal(plan.guided, undefined)
+      assert.equal(plan.parts[0].drive.fpm, true)
+      assert.equal(plan.parts[0].drive.encoder.encoderKey, 'Encoder')
+      assert.equal(plan.parts[0].drive.encoder.pulseKey, 'Pulse')
+      assert.equal(plan.parts[1].ops[0].tag, 'GateOpen')
     }
+    if (name === 'measuredBelt') assert.ok(plan.guided?.outputs.names.includes('Travel'))
+    if (name === 'defaultShell') assert.deepEqual(contactPlan.bodyMap.bld_1, [2, 3, 4, 5])
+    if (name === 'guidedDock') {
+      assert.deepEqual(contactPlan.bodyMap.hall, [2, 3, 4, 5, 6, 7])
+      assert.deepEqual(plan.guided.spec.solids.slice(0, 3).map(b => [b.x, b.hx]),
+        [[-14.475, 10.725], [0, 0.75], [14.475, 10.725]])
+    }
+    if (name === 'largeHall') assert.equal(plan.guided, undefined)
+    if (name === 'largeHall' || name === 'guidedHall') {
+      const slab = floats(contactPlan.layout.bodies[0].words)
+      assert.equal(slab[21], 78.40111541748047)
+      assert.equal(slab[23], slab[21])
+      assert.equal(contactPlan.bodyMap.warehouse.length, 16)
+    }
+    if (name === 'guidedHall') {
+      const walls = plan.guided.spec.solids.filter(b => b.id === 'warehouse')
+      assert.equal(walls.length, 16)
+      assert.deepEqual(walls[10], { id: 'warehouse', yaw: -0.42, friction: 0.5,
+        x: 11.536479487102481, y: 12.5, z: -55.5090750052628, hx: 0.2, hy: 12, hz: 0.2 })
+    }
+    const run = await runBoth(vite, exe, start)
+    try {
+      assert.equal(run.ready.guided, !!plan.guided)
+      await run.step(60)
+      saved.check(name, run.result)
+    } finally { run.close() }
+    if (!plan.guided) continue
+    guided++
+    const contact = await runBoth(vite, exe, start, { catalog })
+    try {
+      assert.equal(contact.ready.guided, false)
+      await contact.step(60)
+      saved.check(name + ' in contact physics', contact.result)
+    } finally { contact.close() }
   }
-  mkdirSync(target, { recursive: true })
-  writeFileSync(resolve(target, 'conveyor-bindings.json'), JSON.stringify({ plan, fixtures }))
-} finally {
-  await vite.close()
-}
-execFileSync(cargoBin, ['test', '--manifest-path', 'engine/world/Cargo.toml', '--locked', '--lib', 'editor_placement_parity', '--', '--ignored'], { stdio: 'inherit' })
+  saved.finish()
+  console.log('PASS', Object.keys(scenes).length, 'scenes,', guided, 'of them on lanes and in contact physics')
+} finally { await vite.close() }

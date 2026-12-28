@@ -4,7 +4,8 @@ import { resolve } from 'node:path'
 import { createServer } from '../../../scripts/lib/cliVite.mjs'
 import { lockDownForParts } from '../../../scripts/lib/cliLockdown.mjs'
 import { declareBuiltIns } from '../../../scripts/lib/builtIns.mjs'
-import { openWorker } from './worker-client.mjs'
+import { savedRuns } from '../../../scripts/lib/savedRuns.mjs'
+import { runBoth } from '../../../scripts/lib/worldRun.mjs'
 
 const exe = resolve(import.meta.dirname, '../target/release', process.platform === 'win32' ? 'oip-headless.exe' : 'oip-headless')
 const HZ = 60
@@ -37,40 +38,31 @@ const made = {
 const copied = ['belt-conveyor', 'curved-conveyor', 'curved-roller-conveyor', 'spur-conveyor', 'spur-roller-conveyor', 'chain-transfer', 'diverter', 'light-curtain']
 
 test('project parts and copies of catalog parts start without a scene worker', { timeout: 180000 }, async t => {
+  const saved = savedRuns('project-parts')
   const vite = await createServer()
   const load = name => vite.ssrLoadModule('/src/' + name + '.ts')
   try {
     await lockDownForParts(vite)
     const { packages } = await declareBuiltIns(vite)
     const { SCENE_VERSION } = await load('core/types/index')
-    const { SimWorld } = await load('sim/world')
     const { nativeScene } = await load('sim/nativeScene')
     const { buildPackage } = await load('sim/buildPackage')
     const { registerPackage } = await load('core/parts/partRegistry')
-    const contacts = await (await load('sim/contactModule')).default()
     const stock = id => packages.find(pkg => pkg.id === 'oip.' + id)
     const near = ['box', 'belt-conveyor', 'roller-conveyor'].map(stock)
 
-    async function run(pkg, parts, steps = 2 * HZ) {
+    async function run(name, pkg, parts, steps = 2 * HZ) {
       const used = [pkg, ...near]
       registerPackage(pkg, true)
       for (const p of near) registerPackage(p, true)
       const scene = { version: SCENE_VERSION, parts: parts.map(([id, packageId, position, rotationY = 0, params = {}]) =>
         ({ type: 'part', id, packageId, position, rotationY, params })), packages: used }
-      const world = new SimWorld(contacts, scene, { hz: HZ })
-      const w = openWorker(exe)
+      const both = await runBoth(vite, exe, { scene: nativeScene(scene, true), hz: HZ })
       try {
-        for (let i = 0; i < steps; i++) world.step()
-        w.send({ type: 'compile', scene: nativeScene(scene, true), hz: HZ, commands: [{ type: 'setPaused', paused: true }], recordInputs: true })
-        const ready = await w.receive('ready')
-        assert.ok(ready.compiled)
-        w.send({ type: 'step', steps, seq: 1 })
-        await w.receive('stepped')
-        w.send({ type: 'readRun', seq: 2 })
-        const { log } = await w.receive('runLog')
-        assert.equal(log.checks.at(-1).world, world.stateHash())
-        return Array.from(world.frame().positions)
-      } finally { w.close(); world.dispose() }
+        await both.step(steps)
+        saved.check(name, both.result)
+        return Array.from(both.frame.positions)
+      } finally { both.close() }
     }
     const beside = id => [
       ['unit', id, [0, 1, 0]],
@@ -82,24 +74,25 @@ test('project parts and copies of catalog parts start without a scene worker', {
       [name, buildPackage({ id: 'test.' + name, name, category: 'Equipment', geometry, ...conveyor && { conveyor } }, script)]))
     for (const [name, pkg] of Object.entries(parts)) {
       await t.test(name, async () => {
-        await run(pkg, [['unit', pkg.id, [0, 1, 0], .3], ['case', 'oip.box', [.05, 1.9, .03], .1]])
-        if (pkg.conveyor) await run(pkg, beside(pkg.id))
+        await run(name, pkg, [['unit', pkg.id, [0, 1, 0], .3], ['case', 'oip.box', [.05, 1.9, .03], .1]])
+        if (pkg.conveyor) await run(name + ' beside belts', pkg, beside(pkg.id))
       })
     }
     for (const name of copied) {
       await t.test('copy of ' + name, async () => {
         const pkg = { ...structuredClone(stock(name) ?? packages.find(p => p.id.endsWith(name))), id: 'test.copy' }
         delete pkg.origin
-        await run(pkg, beside(pkg.id))
+        await run('copy of ' + name, pkg, beside(pkg.id))
       })
     }
     await t.test('a turned deck carries along its own heading at its set speed', async () => {
       const yaw = .5
-      const at = async seconds => run(parts.swept, [['unit', 'test.swept', [0, 1, 0], yaw],
+      const at = async seconds => run('a turned deck after ' + seconds + ' s', parts.swept, [['unit', 'test.swept', [0, 1, 0], yaw],
         ['case', 'oip.box', [.5 * Math.cos(yaw), 1.21, -.5 * Math.sin(yaw)], yaw]], seconds * HZ)
       const [from, to] = [await at(1), await at(3)]
       assert.ok(Math.abs(to[0] - from[0] - Math.cos(yaw)) < .01, `moved ${to[0] - from[0]} m in X`)
       assert.ok(Math.abs(to[2] - from[2] + Math.sin(yaw)) < .01, `moved ${to[2] - from[2]} m in Z`)
     })
+    saved.finish()
   } finally { await vite.close() }
 })

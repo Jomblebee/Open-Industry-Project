@@ -45,7 +45,7 @@ External compiled PLC controller modules (`docs/controller-module.md`, `project.
 - `src/plc/moduleHost.ts`, `moduleRunner.ts`, `module.worker.ts`, `moduleImports.ts`, `moduleWasi.ts`: the browser's thread for a module
 - `src/plc/moduleManifest.ts`, `moduleWire.ts`: what the editor reads of a module without running it
 
-The script worker still runs a module in the cases [listed there](controller-module.md#where-it-runs). Once JavaScript parts are gone, the Node test runner is the one that needs a replacement: a module there can run in `oip-headless`, or on a Node worker behind `ModuleHostOptions.spawn`. These can then go with the script worker:
+The script worker still runs a module in the cases [listed there](controller-module.md#where-it-runs). Once JavaScript parts are gone, these go:
 
 - `src/plc/moduleSchedule.ts`, and `moduleProgram.ts` except what `check-module` and the parity test use
 - the module cases of `src/sim/plcThread.ts`, `plcThreadWire.ts`, `plcThreadServer.ts`, `plcWorker.ts`, `plcGroup.ts` and `worker.ts`
@@ -53,8 +53,6 @@ The script worker still runs a module in the cases [listed there](controller-mod
 
 ## Remaining Pre-Retirement Work
 
-- **Layouts Rust cannot compile by itself**: a magazine on a scaled rig, and a drawn part with both a flexible path and solids, need the page's setup step, which is
-  built on `SimWorld`. An edit to such a line during a run moves to the script worker. `scripts/native-settings.mjs` checks that every setting of a shipped part runs in Rust.
 - **Edits that still leave Rust during a run**: see [live edits](native-desktop.md#compatibility-and-live-edits). The script worker can go once these stay in Rust.
 - **Live rooms**: a room that already holds JavaScript catalog parts keeps them. They are not replaced in place: opening the project and sharing it again starts a room with today's parts. Say so in the retirement notice.
 - **Standalone CLI / SDK tooling**: `packages/part-sdk/`, `scripts/build-part-sdk.mjs`, and `part.js` bundling in `scripts/build-parts.mjs`.

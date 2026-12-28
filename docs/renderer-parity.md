@@ -145,26 +145,23 @@ renderer against the browser on the same scenes.
   Opening a dock leaf cuts only its span from the wall. Hiding a wall or floor
   changes the view and leaves its collision boxes in place. The floor slab
   expands to cover the rotated building. `node scripts/verify-world-conveyors.mjs`
-  compares the body poses and guided layouts for these scenes.
+  checks the body poses and guided layouts for these scenes.
 * The [Rust stock compiler](../engine/world/src/contact_scene/stock.rs)
   matches the stopped editor's box and pallet shape keys, case positions and
   wrap color. A load with filed cargo uses its descendants in scene order
-  and generates no extra cases. The same parity check compares the body
-  words, beam geometry and first 60 simulation checkpoints on all six
+  and generates no extra cases. The same check holds the first 60 steps to a
+  [saved run](native-world.md#saved-runs) on all six
   pallet footprints, tilted loads and fixed product feeds.
 * The [station compiler](../engine/world/src/contact_scene/stations.rs)
   derives moving links, contact boxes and beam origins from the same rig
   parameters. Flex side guides precede the roller decks in body order,
   while each deck keeps its own facet slot. The [motion bindings](../engine/world/src/contact_scene/motion.rs)
   keep the pickup zone and joint targets aligned when a robot is scaled
-  or a truck's fork spacing changes. The parity cases include bent flex
+  or a truck's fork spacing changes. The cases include bent flex
   sections, scanner fields, pallet magazines, transfer chains, rotating
   decks and taught robot jobs.
-* Run `cargo test --manifest-path engine/world/Cargo.toml --lib complete_palletizer_replay -- --ignored`
-  to compare the full palletizer with a fresh editor capture. Rust receives
-  the shipped catalog and the authored scene. The test checks the complete
-  physical layout, then compares every step with the controller disconnected
-  and with the program running through button and gate operations.
+* Run `npm run native:headless:verify` to run the full palletizer in the desktop and browser builds, alone and
+  through button and gate operations, against its saved run.
 * The [draw budget check](../e2e/verify-draw-budget.mjs) measures the live
   renderer after the scene assets have settled. The [native editor check](../e2e/verify-native-editor.mjs)
   compares views and verifies simulation checkpoints across hosts.

@@ -16,6 +16,8 @@ mod settings;
 mod stations;
 pub(crate) use stations::turntable_radius;
 mod stock;
+#[cfg(target_family = "wasm")]
+pub(crate) use settings::color;
 pub(crate) use edit::PreparedEdit;
 pub use edit::SceneEdits;
 pub(crate) use pose::Placement;
@@ -49,7 +51,16 @@ pub(crate) fn configure(row: &mut Value, part: &Value, filed: bool) -> Option<()
         return stock::products::configure(row, part);
     }
     // A saved project can hold a setting that its part no longer has. It means nothing.
-    let retired = |key: &String| row["defaults"].is_object() && row["defaults"].get(key).is_none();
+    // `<link>.stock`, the items a magazine starts with, is a setting that no script declares.
+    let stock = |key: &str| {
+        key.strip_suffix(".stock").is_some_and(|name| {
+            let mut links = row["geometry"]["links"].as_array().into_iter().flatten();
+            links.any(|link| link["name"] == name && link["magazine"].is_object())
+        })
+    };
+    let retired = |key: &String| {
+        row["defaults"].is_object() && row["defaults"].get(key).is_none() && !stock(key)
+    };
     if part["params"].as_object().is_some_and(|p| p.keys().any(retired)) {
         let mut part = part.clone();
         part["params"].as_object_mut()?.retain(|key, _| !retired(key));

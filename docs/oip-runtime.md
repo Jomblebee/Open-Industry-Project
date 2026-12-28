@@ -447,12 +447,12 @@ own source, type layout, task and memory budgets also apply.
   at widths from 1 to 10,001. It reverses the input order, skips inputs,
   repeats destination indices and supplies fractional and out-of-range
   indices. The test checks retained state, feedback and unwritten outputs.
-- `node scripts/native-catalog.mjs` compares each catalog part and example
-  with the script worker's engine and replays source and plan fixtures.
+- `node scripts/native-catalog.mjs` runs each catalog part and example in the desktop
+  and browser builds, compares both with the [saved runs](native-world.md#saved-runs) and replays source fixtures.
   It also runs the six [container projects](cargo-bodies.md#loading-passive-products).
 - `node scripts/native-settings.mjs` changes each setting of those parts in turn.
-  It fails when a setting needs the compatibility worker, newly needs a rebuilt
-  plan or ends in a different state from the script worker's engine. Use
+  It fails when a setting needs the compatibility worker or a rebuilt
+  plan, or ends in a different state from its saved run. Use
   `--part <id>` for one part.
 - `npm run audit-plc-compiler -- --wasmtime` compares the compiler images,
   diagnostics, forced values and controller memory from the native and

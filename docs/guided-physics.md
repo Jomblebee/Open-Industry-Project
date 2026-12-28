@@ -85,9 +85,9 @@ worker uses its [own transfer adapter](../src/sim/lineTransfer.ts).
 
 After `npm run native:headless:build`, run
 [`node --test apps/native/headless/guided.test.mjs`](../apps/native/headless/guided.test.mjs)
-to compare conveyor edits and checkpoints with the browser solver on Jam
+to compare conveyor edits and checkpoints in the desktop and browser builds on Jam
 Detection. [`node scripts/verify-world-conveyors.mjs`](../scripts/verify-world-conveyors.mjs)
-compares solver selection, body layouts and checkpoints on a wider range of
+checks solver selection, body layouts and checkpoints on a wider range of
 conveyors, including authored straight beds alongside catalog equipment.
 
 ## One step

@@ -15,7 +15,7 @@ Both release folders use Wasmtime by default. Keep `OIP_NATIVE_PLC=1` in the ter
 test. It selects this release and the `native/plc` output directory. The test verifies Rust execution in both folders.
 `OIP_NATIVE_EXE` explicitly selects the executable and its adjacent editor
 and worker. The [headless comparison](../scripts/native-world.mjs) checks
-the standalone Rust executable against the Wasm reference. To compare PLC memory and
+the standalone Rust executable against the browser build. To compare PLC memory and
 selected scans across targets, run [`node --test apps/native/headless/plc.test.mjs`](../apps/native/headless/plc.test.mjs).
 
 ## What the checks cover

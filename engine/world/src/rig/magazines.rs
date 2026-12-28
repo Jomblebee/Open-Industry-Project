@@ -186,6 +186,7 @@ impl Rig {
         // A source on this part takes the first requests. Only publish the
         // stock we add here. Unserved places stay queued until the next tick.
         let first = cargo.boxes.len();
+        let scale = self.mechanism.scale;
         for mag in &mut self.magazines {
             let started = mag.runtime.magazine_started();
             let occupied =
@@ -217,7 +218,7 @@ impl Rig {
                 };
                 while next >= 0 && cargo.boxes.len() - part_start < MAX_SPAWNS_PER_TICK {
                     let p = std::array::from_fn(|j| {
-                        mag.positions[next as usize * 3 + j] + mag.item_at[j]
+                        (mag.positions[next as usize * 3 + j] + mag.item_at[j]) * scale
                     });
                     let pose = parent.compose(Pose { p, q: mag.quat });
                     let [x, _, z] = crate::contact_scene::conveyor::rotate(pose.q, [1., 0., 0.]);
@@ -293,7 +294,9 @@ impl Rig {
                 if mag.held[i] == 0 && mag.closed[i] == 0 {
                     continue;
                 }
-                let pose = link.compose(mag.copies[i]);
+                let mut copy = mag.copies[i];
+                copy.p = copy.p.map(|x| x * self.mechanism.scale);
+                let pose = link.compose(copy);
                 let (held, _) = cargo.grip(
                     part,
                     &mag.name,

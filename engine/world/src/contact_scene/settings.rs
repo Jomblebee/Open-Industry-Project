@@ -31,7 +31,7 @@ pub(super) fn rgb(value: &Value) -> Option<[f64; 3]> {
     Some([16, 8, 0].map(|shift| f64::from((rgb >> shift) & 255) / 255.))
 }
 
-pub(super) fn color(value: &Value) -> Option<Value> {
+pub(crate) fn color(value: &Value) -> Option<Value> {
     Some(json!(rgb(value)?))
 }
 

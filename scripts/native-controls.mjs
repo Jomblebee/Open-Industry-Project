@@ -1,5 +1,5 @@
-// Drive the real worker through its command pipe. Each checkpoint is computed
-// independently by the browser engine from the same authored scene and inputs.
+// Operate a running world the way the editor does: hold, move and freeze products, use controls and write tags. The
+// desktop and browser builds have to agree at each checkpoint and with the saved run (lib/savedRuns.mjs).
 import assert from 'node:assert/strict'
 import console from 'node:console'
 import { resolve } from 'node:path'
@@ -8,12 +8,17 @@ import { lockDownForParts } from './lib/cliLockdown.mjs'
 import { declareBuiltIns } from './lib/builtIns.mjs'
 import { loadProject } from './lib/projectLibrary.mjs'
 import { openWorker } from '../apps/native/headless/worker-client.mjs'
+import { savedRuns } from './lib/savedRuns.mjs'
+import { compiledPlan, runBoth } from './lib/worldRun.mjs'
 
 const exe = resolve(import.meta.dirname, '../apps/native/target/release', process.platform === 'win32' ? 'oip-headless.exe' : 'oip-headless')
 
-async function palletizer({ plan, run }) {
-  const { id: bodyId, spec: { partId } } = plan.cargo.stock[0]
-  const toggle = { type: 'usePart', partId: plan.cargo.feeds[0].id }
+async function palletizer({ run, world, scene }) {
+  await run()
+  const bodyId = world.frame.ids[0]
+  const partId = world.frame.partIds[0]
+  assert.ok(partId, 'the demo starts with a product')
+  const toggle = { type: 'usePart', partId: scene.parts.find(p => p.packageId === 'oip.box-spawner').id }
   const pose = { type: 'setGrabbedPose', bodyId, position: [16, 1, 8], quat: [0, 1, 0, 0] }
   await run()
   await run({ type: 'freezeBody', partId, frozen: true },
@@ -42,13 +47,13 @@ async function sortStation({ run }) {
   assert.ok(clear.Cycle > 0)
 }
 
-async function feedInterlock({ run, world, scene, worker }) {
+async function feedInterlock({ run, world, scene }) {
   const stopped = await run({ type: 'setDrivenTags', tags: ['Motor'] },
     { type: 'setTags', tags: { Motor: false } })
   assert.equal(stopped.Made, 0)
   const moving = await run({ type: 'setTags', tags: { Motor: true } })
   assert.equal(moving.Made, 1)
-  const frame = world.frame()
+  const { frame } = world
   const bodyId = frame.ids[0]
   assert.ok(bodyId)
   const partId = 'promoted'
@@ -59,15 +64,16 @@ async function feedInterlock({ run, world, scene, worker }) {
   await run({ type: 'adopt', bodyId, partId },
     { type: 'update', scene: { ...scene, parts: [...scene.parts, product] } },
     { type: 'freezeBody', partId, frozen: true })
-  assert.equal(worker.frame.sceneRevision, 1)
+  assert.equal(world.desktop.frame.sceneRevision, 1)
   const moved = { ...product, position: [3, 2, 1] }
   await run({ type: 'moveBody', partId, position: moved.position, rotation: null },
     { type: 'updatePatch', changes: [[scene.parts.length, moved]] })
-  assert.equal(worker.frame.sceneRevision, 2)
-  assert.equal(world.frame().partIds[0], partId)
-  assert.deepEqual(Array.from(world.frame().positions.slice(0, 3)), moved.position)
+  assert.equal(world.desktop.frame.sceneRevision, 2)
+  assert.equal(world.frame.partIds[0], partId)
+  assert.deepEqual(Array.from(world.frame.positions.slice(0, 3)), moved.position)
 }
 
+const saved = savedRuns('controls')
 const vite = await createServer()
 const load = src => vite.ssrLoadModule('/' + src + '.ts')
 try {
@@ -77,49 +83,38 @@ try {
   const { createPlcDemoScene } = await load('src/editor/demo/demoScenes')
   const { demoProject } = await load('src/editor/demo/demoAcceptance')
   const { createSdkPart } = await load('src/core/scene/scene')
-  const { startProject } = await load('src/sim/projectRuntime')
-  const { contactFactory } = await load('src/sim/engine')
-  const { captureLayout, worldBindings } = await load('src/sim/nativeWorldPlan')
+  const { definitionsUsedBy } = await load('src/core/parts/partPackage')
+  const { getPackage } = await load('src/core/parts/partRegistry')
+  const { nativeScene } = await load('src/sim/nativeScene')
+  const { prepareScene } = await load('src/sim/projectRuntime')
   const { plcConfig } = await load('scripts/lib/nativeWorldPlc')
-  const mod = await (await load('src/sim/contactModule')).default()
+
+  function startOf(project) {
+    const { scene, hz } = prepareScene(project)
+    scene.packages = definitionsUsedBy(scene.parts, getPackage)
+    const plc = plcConfig(project)
+    return { scene: nativeScene(scene, true), hz, commands: plc?.commands ?? [], ...(plc && { ports: plc.ports }) }
+  }
 
   async function verify(project, exercise) {
-    const capture = captureLayout(mod)
-    const engine = startProject(contactFactory(capture.module), project)
-    const worker = openWorker(exe)
+    const start = startOf(project)
+    const world = await runBoth(vite, exe, start)
     try {
-      const { world } = engine
-      const layout = capture.finish(world.contactWorldId)
-      const plan = worldBindings(world, project, layout, plcConfig(project))
-      const commands = [...(plan.plc?.commands ?? [])]
-      commands.push({ type: 'setPaused', paused: true })
-      worker.send({ type: 'init', plan, commands, recordInputs: true })
-      assert.equal((await worker.receive('ready')).plc, !!plan.plc)
-      let seq = 0
-      const checks = []
-      const inputs = commands.slice(0, -1).map(input => ({ step: 0, input }))
+      assert.equal(world.ready.plc, start.commands.length > 0)
+      const inputs = start.commands.map(input => ({ step: 0, input }))
       async function run(...actions) {
-        for (const msg of actions) {
-          engine.input(msg)
-          worker.send(msg)
-          inputs.push({ step: world.stepCount, input: msg })
+        for (const input of actions) {
+          world.send(input)
+          inputs.push({ step: world.stepCount, input })
         }
-        for (let i = 0; i < plan.hz; i++) engine.step()
-        worker.send({ type: 'step', steps: plan.hz, seq: ++seq })
-        await worker.receive('stepped')
-        worker.send({ type: 'readRun', seq: ++seq })
-        const { log } = await worker.receive('runLog')
-        checks.push({ step: world.stepCount, world: world.stateHash(), plc: engine.controllerDigest(true) ?? null })
-        assert.deepEqual(log.checks, checks)
-        assert.deepEqual(log.inputs, inputs)
-        return world.behaviorTagWrites()
+        await world.step(start.hz)
+        assert.deepEqual(world.log.inputs, inputs)
+        return { ...world.tags }
       }
-      await exercise({ plan, run, world, scene: project.scene, worker })
-      console.log('PASS', exercise.name, checks.length, 'worker and Wasm checkpoints,', inputs.length, 'recorded commands')
-    } finally {
-      worker.close()
-      engine.dispose()
-    }
+      await exercise({ run, world, scene: project.scene })
+      saved.check(exercise.name, world.result)
+      console.log('PASS', exercise.name, world.log.checks.length, 'desktop and browser checkpoints,', inputs.length, 'recorded commands')
+    } finally { world.close() }
   }
 
   const demo = demoProject(createPlcDemoScene())
@@ -166,55 +161,41 @@ try {
     assert.equal((await run(tags(true, 2))).Fault, true)
   })
 
-  // Shorten the valid queue interval so a single paused request crosses
-  // it. The new host must finish only the uncompleted part of the request.
-  const { nativeGuided } = await load('src/sim/nativeGuided')
-  const { projectPhysics } = await load('src/sim/projectPhysics')
+  // The line sleeps until the program starts it.
   const { project: jam } = await loadProject(vite, resolve('examples/projects/jam-detect'))
-  const plc = plcConfig(jam)
-  const engine = startProject((await projectPhysics())(jam), jam)
-  const guided = openWorker(exe)
+  const start = startOf(jam)
+  const guided = await runBoth(vite, exe, start)
   try {
-    const { tags: outputs } = plc.commands.find(c => c.type === 'setDrivenTags')
-    const commands = [...plc.commands, { type: 'setPaused', paused: true }]
-    const jamPlan = nativeGuided(jam, engine.world.hz, plc)
-    guided.send({ type: 'init', plan: jamPlan, commands, recordInputs: true })
-    assert.equal((await guided.receive('ready')).guided, true)
+    assert.equal(guided.ready.guided, true)
     for (let i = 0; i < 4; i++) {
-      if (i === 2) {
-        const write = { type: 'writePlcVars', values: { Start: true } }
-        engine.input(write)
-        guided.send(write)
-      }
-      for (let step = 0; step < 60; step++) engine.step()
-      guided.send({ type: 'step', steps: 60, seq: 2 * i })
-      await guided.receive('stepped')
-      guided.send({ type: 'readRun', seq: 2 * i + 1 })
-      const { log } = await guided.receive('runLog')
-      assert.deepEqual(log.checks.at(-1), { step: (i + 1) * 60, world: engine.world.stateHash(), plc: engine.controllerDigest(true) })
+      if (i === 2) guided.send({ type: 'writePlcVars', values: { Start: true } })
+      await guided.step(60)
+      if (i === 1) assert.equal(guided.tags.BeltRun, false)
     }
+    assert.equal(guided.tags.BeltRun, true)
+    saved.check('guided line', guided.result)
     console.log('PASS guided line wake after a PLC write, 4 checkpoints')
-    const eye = jamPlan.guided.spec.eyes.find(e => !e.measurement && e.tag)
-    assert.ok(eye)
-    const takeOver = { type: 'setDrivenTags', tags: [...outputs, eye.tag] }
-    guided.send(takeOver)
-    await guided.receive('requiresHost')
-    guided.send({ type: 'handoff', seq: 9 })
-    const handoff = await guided.receive('runLog')
-    assert.deepEqual(handoff.pending, [takeOver])
-    assert.equal(handoff.log.finalWorld, engine.world.stateHash())
-    console.log('PASS sensor ownership changes transfer before the next scan')
-  } finally {
-    guided.close()
-    engine.dispose()
-  }
+    const eye = jam.scene.parts.find(p => p.packageId === 'oip.diffuse-sensor')
+    const { tags: outputs } = start.commands.find(c => c.type === 'setDrivenTags')
+    // The lane solver writes every sensor's tag, so a tag taken over sends the run to contact physics.
+    guided.send({ type: 'setDrivenTags', tags: [...outputs, eye.params.tag] })
+    assert.equal((await guided.expect('worldCapabilities')).guided, false)
+    for (const value of [true, false]) {
+      guided.send({ type: 'setTags', tags: { [eye.params.tag]: value } })
+      await guided.step(30)
+      assert.equal(guided.tags[eye.params.tag], value, 'the sensor leaves a tag it does not own alone')
+    }
+    saved.check('a sensor tag taken over', guided.result)
+    console.log('PASS a sensor tag taken over during a guided run')
+  } finally { guided.close() }
+
   const line = station([
     part('roller-conveyor', 'lane', [0, 0.75, 0], { length: 6, width: 0.6, speed: 1,
       fpmUnits: false, leftGuard: false, rightGuard: false }),
     ...[-1, 0].map((x, i) => part('box', 'box' + i, [x, 0.85, 0], { length: 0.2, width: 0.2, height: 0.2 })),
   ])
-  const plan = nativeGuided({ ...line, packages }, 60, null)
-  assert.ok(plan)
+  const plan = await compiledPlan(vite, startOf(line))
+  assert.ok(plan.guided)
   const drag = openWorker(exe)
   try {
     drag.send({ type: 'init', plan, commands: [{ type: 'setPaused', paused: true }], recordInputs: true })
@@ -230,6 +211,8 @@ try {
     assert.deepEqual(pending, [grab, move])
     console.log('PASS guided drag transfers both commands before freezing')
   } finally { drag.close() }
+  // Shorten the interval the lane solver covers, so one paused request crosses its end. The next host must finish only
+  // the steps that are left.
   const lane = new Uint32Array(plan.guided.layout.initial)
   new Float64Array(lane.buffer)[20] = 1.3
   plan.guided.layout.initial = Array.from(lane)
@@ -246,6 +229,7 @@ try {
     assert.deepEqual(pending, [{ type: 'step', steps: 120 - log.end, done: log.end, seq: 31 }])
     console.log('PASS guided transfer at step', log.end, 'with', pending[0].steps, 'steps left')
   } finally { worker.close() }
+  saved.finish()
 } finally {
   await vite.close()
 }

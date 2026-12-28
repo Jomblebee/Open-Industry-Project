@@ -26,6 +26,9 @@ on:
       - engine/**
       - scripts/native*.mjs
       - scripts/lib/native*.mjs
+      - scripts/lib/savedRuns.mjs
+      - scripts/lib/worldRun.mjs
+      - scripts/verify-world-conveyors.mjs
       - scripts/verify-oip-bus.mjs
       - scripts/verify-sdk-parity.mjs
       - scripts/audit-plc-compiler.mjs
@@ -104,6 +107,7 @@ jobs:
           node scripts/native-settings.mjs
           node scripts/native-projects.mjs
           node scripts/native-controls.mjs
+          node scripts/verify-world-conveyors.mjs
       - name: Compare OIP Script and SDK projects in native and Wasm
         run: npm run verify-oip
       - name: Compare compiled PLC images, diagnostics and live memory with Wasm
@@ -205,6 +209,7 @@ jobs:
           node scripts/native-settings.mjs
           node scripts/native-projects.mjs
           node scripts/native-controls.mjs
+          node scripts/verify-world-conveyors.mjs
       - name: Compare OIP Script and SDK projects in native and Wasm
         run: npm run verify-oip
       - name: Compare compiled PLC images, diagnostics and live memory with Wasm
@@ -271,6 +276,7 @@ jobs:
           node scripts/native-settings.mjs
           node scripts/native-projects.mjs
           node scripts/native-controls.mjs
+          node scripts/verify-world-conveyors.mjs
       - name: Compare OIP Script and SDK projects in native and Wasm
         run: npm run verify-oip
       - name: Compare compiled PLC images, diagnostics and live memory with Wasm

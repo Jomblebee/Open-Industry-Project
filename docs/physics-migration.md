@@ -43,7 +43,7 @@ checks live edits and recording checkpoints on Jam Detection.
 | Execution | simulation engine, lineTransfer, projectPhysics, projectTestKit, trials and all CLI factories | project tests, Jam Detection and the 90-second demo |
 | Recovery | Rust review cursor, physics checkpoints, run logs and replay worker | world and controller hashes, branch continuation, visual playback |
 | Distribution | npm manifest, lock, vendor sources, licensing, Vite worker assets, service worker, headers, package builder | clean build, bundle inventory, packaged runner and desktop launch |
-| Reference cases | [project tests](../examples/projects/), [palletizer](../engine/world/src/guided_scene/tests/palletizer.rs), [conveyor fixtures](../scripts/verify-world-conveyors.mjs) | compare placements, solver choice, checkpoints and cargo behavior |
+| Reference cases | [project tests](../examples/projects/), [palletizer](../scripts/native-world.mjs), [conveyor fixtures](../scripts/verify-world-conveyors.mjs) | compare placements, solver choice, checkpoints and cargo behavior |
 
 The palletizing comparison uses the shipped test, all twelve checks, the pickup
 orientation and position of each layer, and the fifteen distinct slots on the

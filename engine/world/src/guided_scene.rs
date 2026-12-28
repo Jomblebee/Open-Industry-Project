@@ -7,6 +7,8 @@ mod rig;
 #[cfg(test)]
 mod tests;
 
+#[cfg(target_family = "wasm")]
+pub(crate) use conveyor::deck;
 use crate::bus::tag;
 use crate::contact_scene::beam_direction;
 use crate::contact_scene::building::Building;

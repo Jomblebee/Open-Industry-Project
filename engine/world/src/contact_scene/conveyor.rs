@@ -394,7 +394,7 @@ fn words(body: &mut Value, start: usize, values: &[f64]) -> Option<()> {
     Some(())
 }
 
-pub(super) fn recipe(
+pub(crate) fn recipe(
     source: &Value,
     part: &Value,
     beds: &std::collections::HashMap<&str, Bed>,

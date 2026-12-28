@@ -27,7 +27,7 @@ interface Runner {
   stop(): void
 }
 
-/** On this thread, with no limit: for tests, whose modules return. */
+/** On this thread, with no limit. A scan that never returns has to be ended with the thread. */
 export function inlineRunner(): Runner {
   const runner = new ModuleRunner()
   return {
@@ -95,14 +95,19 @@ class Thread {
 export interface ModuleHostOptions {
   /** Resolves once it runs. Null where a module cannot have a thread that this one may wait for. */
   spawn?(): Promise<Worker> | null
+  /** Run modules on this thread. The default in Node. */
   inline?: boolean
   /** Called for each request, so whoever watches this thread can tell a long run from a stopped one. */
   onRequest?(): void
 }
 
+/** A command run in Node has the thread to itself, and a scan that never returns ends with the command. */
+const inNode = (): boolean => typeof WorkerGlobalScope === 'undefined' &&
+  (globalThis as { process?: { versions?: { node?: unknown } } }).process?.versions?.node !== undefined
+
 // The page may not wait, and never runs a module.
 export const canRunModules = (): boolean =>
-  typeof WorkerGlobalScope !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true
+  inNode() || typeof WorkerGlobalScope !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true
 
 function spawnWorker(): Promise<Worker> | null {
   if (!canRunModules()) return null
@@ -118,11 +123,15 @@ export class ModuleHost {
   readonly #instances = new Map<number, Thread>()
   #error: { kind: number; text: string } = { kind: 0, text: '' }
 
-  constructor(private readonly memory: () => WebAssembly.Memory, private readonly options: ModuleHostOptions = {}) {}
+  readonly #inline: boolean
+
+  constructor(private readonly memory: () => WebAssembly.Memory, private readonly options: ModuleHostOptions = {}) {
+    this.#inline = options.inline ?? (!options.spawn && inNode())
+  }
 
   /** Have a started thread ready for the next module. */
   async prepare(): Promise<void> {
-    if (idle.length || this.options.inline) return
+    if (idle.length || this.#inline) return
     starting ??= (async () => {
       const worker = await (this.options.spawn ?? spawnWorker)()
       if (worker) idle.push(new Thread(workerRunner(worker), true))
@@ -139,7 +148,7 @@ export class ModuleHost {
 
   /** `thread` has nothing left to run. */
   #free(thread: Thread): void {
-    if (this.options.inline) return
+    if (this.#inline) return
     if (idle.length || thread.modules.size >= MOST_MODULES) thread.runner.stop()
     else idle.push(thread)
   }
@@ -147,7 +156,7 @@ export class ModuleHost {
   #thread(): Thread | undefined {
     const free = idle.pop()
     if (free) return free
-    if (this.options.inline) return new Thread(inlineRunner(), false)
+    if (this.#inline) return new Thread(inlineRunner(), false)
     // With none started, share one. A replay beside its run is the usual case.
     for (const t of this.#instances.values()) if (!t.dead) return t
   }
@@ -196,7 +205,7 @@ export class ModuleHost {
 
   readonly imports = {
     module_new: (at: number, size: number): number => {
-      if (!this.options.inline && !this.options.spawn && !canRunModules()) {
+      if (!this.#inline && !this.options.spawn && !canRunModules()) {
         this.#fail(UNSUPPORTED, 'a compiled program runs on a worker of its own, which this page could not start')
         return 0
       }

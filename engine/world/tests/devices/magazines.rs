@@ -360,6 +360,25 @@ fn stock_on_an_agv_uses_its_measured_root_and_heading() {
 }
 
 #[test]
+fn a_scaled_robot_places_its_stock_at_the_scaled_positions() {
+    let mut p = controller("six-axis-robot");
+    p["scene"]["parts"][0]["params"] = json!({"scale":0.85});
+    let mut world = bind(&p);
+    for _ in 0..90 {
+        world.step().unwrap();
+    }
+    // The part stands at 1 m. Its shaft starts 1 m out and 3 m up, with 0.42 m between items.
+    let stock = world.motion().map(|(_, pose)| pose).collect::<Vec<_>>();
+    assert_eq!(stock.len(), 2);
+    for (i, pose) in stock.iter().enumerate() {
+        let expected = [0.85, 1. + 0.85 * (3. + 0.42 * i as f64), 0.];
+        for (actual, expected) in pose.iter().zip(expected) {
+            assert!((*actual as f64 - expected).abs() < 1e-5, "{i}: {pose:?}");
+        }
+    }
+}
+
+#[test]
 fn fixed_stations_and_conflicting_grips_cannot_silently_lose_a_magazine() {
     for folder in ["flex-conveyor", "turntable-conveyor", "pallet-dispenser"] {
         assert!(
@@ -368,9 +387,6 @@ fn fixed_stations_and_conflicting_grips_cannot_silently_lose_a_magazine() {
                 .contains("magazine")
         );
     }
-    let mut p = controller("six-axis-robot");
-    p["scene"]["parts"][0]["params"] = json!({"scale":0.85});
-    assert!(compile_project(CATALOG, &p, 60).is_err());
     let mut p = controller("push-button");
     let links = p["packages"][0]["geometry"]["links"]
         .as_array_mut()

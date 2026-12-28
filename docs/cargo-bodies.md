@@ -17,8 +17,8 @@ rig pose. Beams use the same pieces. The renderer groups equal shapes by their l
 geometry, independently of the placement and mass.
 
 Run `node scripts/native-catalog.mjs --containers` after building the native
-headless engine to compare archived projects on both hosts with the script
-worker. It checks default and edited versions of all three containers.
+headless engine to run archived projects in the desktop and browser builds and
+check that each product comes to rest on the floor. It checks default and edited versions of all three containers.
 
 ## Soft parcels
 

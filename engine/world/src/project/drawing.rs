@@ -1,6 +1,7 @@
 //! Bind a compiled OIP drawing to its placement and give both physics
 //! solvers the same collision meshes. Decorative drawings require no VM.
 use serde_json::{Value, json};
+use oip_part_geometry::flex_path::flex_stations;
 use oip_part_geometry::guard_walls::GUARD_COLLISION_THICKNESS;
 use std::collections::HashSet;
 
@@ -38,15 +39,24 @@ fn points(draw: &Value, meshes: &[Value], params: &Value) -> Result<Vec<Vec<f64>
         let Some(value) = params.get(name) else {
             continue;
         };
-        let slot = binding["slot"]
+        let at = binding["slot"]
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
             .and_then(|n| n.checked_add(3))
-            .and_then(|n| state.get_mut(n))
             .ok_or("Invalid drawing slot")?;
-        *slot = if binding.get("turns").is_some() {
-            return Err("Drawing needs a flexible path".into());
-        } else if let Some(options) = binding["options"].as_array() {
+        if let Some(sections) = binding["turns"].as_u64() {
+            let sections = sections as usize;
+            let slots = at.checked_add(sections).and_then(|end| state.get_mut(at..end));
+            let slots = slots.ok_or("Invalid drawing slot")?;
+            let path = value.as_array().ok_or("Invalid drawing path")?;
+            // A row without two numbers is not a point of the path.
+            let path: Vec<[f64; 2]> =
+                path.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect();
+            slots.copy_from_slice(&flex_stations(&path, sections).turns);
+            continue;
+        }
+        let slot = state.get_mut(at).ok_or("Invalid drawing slot")?;
+        *slot = if let Some(options) = binding["options"].as_array() {
             options
                 .iter()
                 .position(|v| v == value)
@@ -248,4 +258,41 @@ pub(crate) fn obstacles(row: &Value, part: &Value, out: &mut Vec<Value>) -> Opti
             "hx":half[0],"hy":half[1],"hz":half[2],"yaw":yaw,"friction":shape.friction}));
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_solid_follows_the_bends_of_a_flexible_path() {
+        let source = r#"oip Bend {
+            param length: number = 8;
+            param points: numberList = [[8, 0]] { arity: 2, handle: { kind: "flexPath", lengthParam: "length", sections: 8 } };
+            passive;
+            draw {
+                let t = hingeTurns(points);
+                let turned = t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7];
+                mesh m { collision: "box" };
+                box m(vec3(0.2, 0.2, 0.2), vec3(turned, 0.5, 0));
+            }
+        }"#;
+        let draw = crate::reload::compile(source).unwrap().0["draw"].take();
+        let at = |points: Value| {
+            let solids = solids(&draw, &json!({"length":8,"points":points})).unwrap();
+            assert_eq!(solids.len(), 1);
+            solids[0].center[0]
+        };
+        assert!(at(json!([[8, 0]])).abs() < 1e-9);
+        // The chord of the last of eight sections of a quarter circle points
+        // 90 - 90/16 degrees off the start.
+        let arc = |side: f64| -> Value {
+            let turn = |i: i32| (f64::from(i) * 5.625).to_radians();
+            (1..=16).map(|i| json!([4. * turn(i).sin(), side * 4. * (1. - turn(i).cos())])).collect()
+        };
+        for side in [1., -1.] {
+            let turned = at(arc(side));
+            assert!((turned + side * 84.375_f64.to_radians()).abs() < 0.03, "{turned}");
+        }
+    }
 }

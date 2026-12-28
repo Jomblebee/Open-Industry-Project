@@ -6,15 +6,18 @@ import { createServer } from '../../../scripts/lib/cliVite.mjs'
 import { lockDownForParts } from '../../../scripts/lib/cliLockdown.mjs'
 import { declareBuiltIns } from '../../../scripts/lib/builtIns.mjs'
 import { loadProject } from '../../../scripts/lib/projectLibrary.mjs'
+import { savedRuns } from '../../../scripts/lib/savedRuns.mjs'
+import { runBoth } from '../../../scripts/lib/worldRun.mjs'
 import { openWorker } from './worker-client.mjs'
 
 const target = resolve(import.meta.dirname, '../target')
 const exe = resolve(target, 'release', process.platform === 'win32' ? 'oip-headless.exe' : 'oip-headless')
 
-test('native conveyor placement and parameter edits agree with the browser solver', {
+test('native conveyor placement and parameter edits agree in both builds', {
   timeout: 90000,
 }, async () => {
   const { binding } = JSON.parse(readFileSync(resolve(target, 'palletizer.world.json')))
+  const saved = savedRuns('guided')
   const vite = await createServer()
   const load = path => vite.ssrLoadModule('/' + path + '.ts')
   try {
@@ -26,154 +29,93 @@ test('native conveyor placement and parameter edits agree with the browser solve
     const { getPackage } = await load('src/core/parts/partRegistry')
     const { definitionsUsedBy } = await load('src/core/parts/partPackage')
     const { nativeScene } = await load('src/sim/nativeScene')
-    const { prepareScene, startProject } = await load('src/sim/projectRuntime')
-    const { projectPhysics } = await load('src/sim/projectPhysics')
+    const { prepareScene } = await load('src/sim/projectRuntime')
     const { plcConfig } = await load('scripts/lib/nativeWorldPlc')
-    const physics = await projectPhysics()
 
     function request(project) {
       const { scene, hz } = prepareScene(project)
       scene.packages = definitionsUsedBy(scene.parts, getPackage)
-      const { ports, commands: initial } = plcConfig(project)
-      const commands = [...initial, { type: 'setPaused', paused: true }]
-      return { type: 'compile', scene: nativeScene(scene), hz, commands, ports, recordInputs: true }
+      const { ports, commands } = plcConfig(project)
+      return { scene: nativeScene(scene), hz, commands, ports }
     }
 
-    async function compare(project, transfer) {
-      const msg = request(project)
-      for (const pkg of msg.scene.packages) {
-        const recipe = binding.catalog.recipes.find(r => r.id === pkg.id)
+    async function compare(name, project, transfer) {
+      const start = request(project)
+      for (const pkg of start.scene.packages) {
+        const recipe = binding.catalog.contact.find(r => r.id === pkg.id)
         assert.equal(recipe?.signature, pkg.signature, pkg.id)
       }
-      const engine = startProject(physics(project), project)
-      const worker = openWorker(exe)
+      const run = await runBoth(vite, exe, start)
       try {
-        worker.send(msg)
-        const ready = await worker.receive('ready')
-        assert.ok(ready.compiled && ready.guided && ready.plc)
-        const checks = []
+        assert.ok(run.ready.guided && run.ready.plc)
         for (let i = 0; i < 8; i++) {
-          const input = i === 1 ? { type: 'writePlcVars', values: { Start: true } }
-            : transfer === 'grab' && i === 3 ? { type: 'grabBody', bodyId: 1 }
-              : transfer === 'grab' && i === 4 ? { type: 'releaseBody', bodyId: 1 }
-                : null
-          if (input) {
-            engine.input(input)
-            worker.send(input)
-          }
-          for (let step = 0; step < msg.hz; step++) engine.step()
-          worker.send({ type: 'step', steps: msg.hz, seq: i })
-          if ((transfer === 'grab' && i === 3) || (transfer === 'exit' && i === 5)) {
-            const next = await worker.receive('worldCapabilities')
-            assert.equal(next.guided, false)
-            assert.equal(next.editable, true)
-          }
-          assert.equal((await worker.receive('stepped')).steps, msg.hz)
-          checks.push({ step: (i + 1) * msg.hz, world: engine.world.stateHash(), plc: engine.controllerDigest(true) })
+          if (i === 1) run.send({ type: 'writePlcVars', values: { Start: true } })
+          if (transfer === 'grab' && i === 3) run.send({ type: 'grabBody', bodyId: 1 })
+          if (transfer === 'grab' && i === 4) run.send({ type: 'releaseBody', bodyId: 1 })
+          const leaves = (transfer === 'grab' && i === 3) || (transfer === 'exit' && i === 5)
+          await run.step(start.hz, ...(leaves ? ['worldCapabilities'] : []))
         }
-        worker.send({ type: 'readRun', seq: 9 })
-        assert.deepEqual((await worker.receive('runLog')).log.checks, checks)
-        assert.ok(worker.frame.stepStats.nativeSceneCompiled)
-        return checks
-      } finally {
-        worker.close()
-        engine.dispose()
-      }
+        assert.ok(run.desktop.frame.stepStats.nativeSceneCompiled)
+        saved.check(name, run.result)
+        return run.log.checks
+      } finally { run.close() }
     }
 
-    const original = await compare(jam)
+    const original = await compare('jam-detect', jam)
     const moved = structuredClone(jam)
     moved.scene.parts.find(p => p.id === 'eye').position[0] = 1.6
-    assert.notDeepEqual(await compare(moved), original)
+    assert.notDeepEqual(await compare('a moved sensor', moved), original)
     const slower = structuredClone(jam)
     slower.scene.parts.find(p => p.id === 'belt').params.speed = 0.65
-    assert.notDeepEqual(await compare(slower), original)
-    assert.notDeepEqual(await compare(jam, 'grab'), original)
+    assert.notDeepEqual(await compare('a slower belt', slower), original)
+    assert.notDeepEqual(await compare('a box taken off the line', jam, 'grab'), original)
     const edge = structuredClone(jam)
     for (const part of edge.scene.parts) part.position[0] += 25
-    await compare(edge, 'exit')
+    await compare('a box leaving the lane', edge, 'exit')
 
-    // Live sensor edit on a running guided line switches to native contact
-    // physics in-process and matches the browser solver's checkpoints.
+    // A live sensor edit on a running guided line goes on in contact physics.
     {
-      const project = structuredClone(jam)
-      const msg = request(project)
-      const engine = startProject(physics(project), project)
-      const worker = openWorker(exe)
+      const start = request(structuredClone(jam))
+      const run = await runBoth(vite, exe, start)
       try {
-        worker.send(msg)
-        const ready = await worker.receive('ready')
-        assert.ok(ready.compiled && ready.guided && ready.editable && ready.plc)
-        const checks = []
-        let seq = 0
-        async function advance(seconds) {
-          for (let k = 0; k < seconds; k++) {
-            for (let s = 0; s < msg.hz; s++) engine.step()
-            worker.send({ type: 'step', steps: msg.hz, seq: ++seq })
-            assert.equal((await worker.receive('stepped')).steps, msg.hz)
-            checks.push({ step: engine.world.stepCount, world: engine.world.stateHash(), plc: engine.controllerDigest(true) })
-          }
-        }
-        await advance(2)
-        const start = { type: 'writePlcVars', values: { Start: true } }
-        engine.input(start)
-        worker.send(start)
-        await advance(2)
-        assert.ok(engine.world.frame().ids.length > 0, 'expected live moving boxes before edit')
-        const edited = structuredClone(project.scene)
+        assert.ok(run.ready.guided && run.ready.editable && run.ready.plc)
+        await run.step(start.hz * 2)
+        run.send({ type: 'writePlcVars', values: { Start: true } })
+        await run.step(start.hz * 2)
+        assert.ok(run.frame.ids.length > 0, 'expected live moving boxes before edit')
+        const edited = structuredClone(jam.scene)
         const eye = edited.parts.find(p => p.id === 'eye')
         eye.position = [eye.position[0] + 0.2, eye.position[1], eye.position[2]]
-        const update = { type: 'update', scene: edited }
-        engine.input(update)
-        worker.send({ ...update, nativeSignatures: msg.scene.packages })
-        assert.equal((await worker.receive('worldCapabilities')).guided, false)
-        await advance(1)
-        // A second edit via updatePatch stays native in contact mode.
+        run.send({ type: 'update', scene: edited, nativeSignatures: start.scene.packages })
+        assert.equal((await run.expect('worldCapabilities')).guided, false)
+        await run.step(start.hz)
         const eyeIndex = edited.parts.findIndex(p => p.id === 'eye')
         const shifted = { ...eye, position: [eye.position[0] + 0.15, eye.position[1], eye.position[2]] }
-        const patch = { type: 'updatePatch', changes: [[eyeIndex, shifted]] }
-        engine.input(patch)
-        worker.send(patch)
-        await advance(2)
-        worker.send({ type: 'readRun', seq: ++seq })
-        const { log } = await worker.receive('runLog')
-        assert.deepEqual(log.checks, checks)
-        assert.ok(worker.frame.stepStats.nativeWorld)
-        assert.ok(worker.frame.stepStats.nativeGuidedSteps > 0)
-      } finally {
-        worker.close()
-        engine.dispose()
-      }
+        run.send({ type: 'updatePatch', changes: [[eyeIndex, shifted]] })
+        await run.step(start.hz * 2)
+        saved.check('a sensor moved during the run', run.result)
+        assert.ok(run.desktop.frame.stepStats.nativeWorld)
+        assert.ok(run.desktop.frame.stepStats.nativeGuidedSteps > 0)
+      } finally { run.close() }
     }
 
-    // An unsupported edit on a guided line must leave guided state untouched
-    // and request host transfer with the exact pre-edit guided checkpoint.
+    // An unsupported edit leaves the guided state as it was and asks for the other host.
     {
-      const project = structuredClone(jam)
-      const msg = request(project)
-      const engine = startProject(physics(project), project)
-      const worker = openWorker(exe)
+      const start = request(structuredClone(jam))
+      const run = await runBoth(vite, exe, start)
       try {
-        worker.send(msg)
-        assert.ok((await worker.receive('ready')).editable)
-        const start = { type: 'writePlcVars', values: { Start: true } }
-        engine.input(start)
-        worker.send(start)
-        for (let s = 0; s < msg.hz * 2; s++) engine.step()
-        worker.send({ type: 'step', steps: msg.hz * 2, seq: 1 })
-        await worker.receive('stepped')
+        assert.ok(run.ready.editable)
+        run.send({ type: 'writePlcVars', values: { Start: true } })
+        const { finalWorld, checks } = await run.step(start.hz * 2)
         // A definition that becomes JavaScript needs the other host.
         const pkg = { id: 'oip.diffuse-sensor', behavior: 'definePart({ step() {} })', geometry: { kind: 'rig', links: [], joints: [] } }
-        worker.send({ type: 'reloadPackage', pkg })
-        await worker.receive('requiresHost')
-        worker.send({ type: 'handoff', seq: 2 })
-        const reply = await worker.receive('runLog')
-        assert.equal(reply.log.finalWorld, engine.world.stateHash())
-        assert.equal(reply.finalPlc, engine.controllerDigest(true))
-      } finally {
-        worker.close()
-        engine.dispose()
-      }
+        run.send({ type: 'reloadPackage', pkg })
+        await run.expect('requiresHost')
+        run.send({ type: 'handoff', seq: 20 })
+        const reply = await run.expect('runLog')
+        assert.equal(reply.log.finalWorld, finalWorld)
+        assert.equal(reply.finalPlc, checks.at(-1).plc)
+      } finally { run.close() }
     }
 
     for (const edit of [
@@ -184,9 +126,10 @@ test('native conveyor placement and parameter edits agree with the browser solve
       edit(msg.scene)
       const worker = openWorker(exe)
       try {
-        worker.send(msg)
+        worker.send({ ...msg, type: 'compile' })
         assert.ok((await worker.receive('needsPlan')).reason)
       } finally { worker.close() }
     }
+    saved.finish()
   } finally { await vite.close() }
 })

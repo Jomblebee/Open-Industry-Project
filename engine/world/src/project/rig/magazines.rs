@@ -53,7 +53,6 @@ pub(super) fn bind(row: &mut Value, links: &[Value], params: Param) -> Result<()
         let name = link["name"].as_str().ok_or("Missing magazine name")?;
         if name.contains('#')
             || name == "__proto__"
-            || params.0["scale"].as_f64().is_some_and(|s| s != 1.)
             || link.get("aim").is_some()
             || !link["grip"]["zone"].is_object()
             || link["array"]["posable"] != true
