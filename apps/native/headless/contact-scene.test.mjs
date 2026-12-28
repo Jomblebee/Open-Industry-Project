@@ -154,6 +154,20 @@ test('native contact compiler assembles rotated stock parts without a scene work
       // The box center is half its 0.4 m height above the deck, square to it.
       assert.ok(Math.abs(y - (.8 + x * Math.tan(.1) + .2 / Math.cos(.1))) < .015, 'The box climbs at the angle of the deck: ' + y)
     })
+    // A box on a 1 m block rolled 0.12 rad lies flat on the slope, 1.2 m from the block's base along its own up axis.
+    await compare([
+      { ...part('shape', 'block', [0, .8, 0]), rotationZ: .12 },
+      part('box', 'load', [0, 2.3, 0]),
+    ], false, undefined, world => {
+      const { positions: [x, y], quats: [, , qz] } = world.frame()
+      const along = (x + 1.2 * Math.sin(.12)) / Math.cos(.12)
+      assert.ok(Math.abs(y - (.8 + 1.2 * Math.cos(.12) + along * Math.sin(.12))) < .002, 'The box rests on the slope: ' + y)
+      assert.ok(Math.abs(2 * Math.asin(qz) - .12) < .002, 'The box lies at the angle of the slope: ' + qz)
+    })
+    await compare(['cylinder', 'cone', 'ramp'].flatMap((shape, i) => [
+      { ...part('shape', shape, [3 * i, .8, 0], .4, { shape }), rotationX: .1, rotationZ: -.08 },
+      part('box', 'load' + i, [3 * i, 2.3, 0]),
+    ]))
     await compare(packages.map((pkg, i) => part(pkg.id.slice(4), 'station' + i,
       [8 * (i % 6) - 20, .8, 8 * Math.floor(i / 6) - 20])))
   } finally { await vite.close() }

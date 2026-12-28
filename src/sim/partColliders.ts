@@ -7,6 +7,7 @@ import type { GuardExtents } from '../core/guards/guardExtents'
 import type { GuardOpenings } from '../core/guards/guardOpenings'
 import type { GuardRun } from '../core/guards/guardRuns'
 import type { PartPackage } from '../core/parts/partPackage'
+import { partRootQuat, partTilted } from '../core/rig/partRoot'
 import { qApply } from '../core/rig/rigPose'
 import { rotateXZ } from '../core/transforms'
 import type { SdkPart } from '../core/types'
@@ -47,13 +48,21 @@ export function addDrawnColliders(bodies: Solids, part: SdkPart, pkg: PartPackag
     case 'authoredMerging': break
   }
   const [px, py, pz] = part.position
+  // A drawn conveyor runs level whatever its pitch and roll. Any other drawn part is as solid as it is drawn.
+  const tilt = !(pkg.geometry.kind === 'drawn' && pkg.geometry.conveys) && partTilted(part) ? partRootQuat(part) : undefined
   for (const h of functionStaticHulls(part, pkg)) {
-    bodies.addStaticHull(h.points, px, py, pz, part.rotationY, h.friction ?? BUILDING_FRICTION)
+    bodies.addStaticHull(h.points, px, py, pz, part.rotationY, h.friction ?? BUILDING_FRICTION, tilt)
   }
   for (const w of functionStaticWalls(part, pkg, extents, openings)) {
     const spans = run?.walls[w.key] ?? [[-w.hx, w.hx] as const]
     for (const [lo, hi] of spans) {
       if (hi - lo <= 1e-4) continue
+      if (tilt) {
+        const d = qApply(tilt, [w.localCx + (lo + hi) / 2, w.localCy, w.localCz])
+        const [x, y, z, q] = tilt
+        bodies.addStaticBoxQuat((hi - lo) / 2, w.hy, w.hz, px + d[0], py + d[1], pz + d[2], { x, y, z, w: q }, w.friction ?? 0)
+        continue
+      }
       const r = rotateXZ(w.localCx + (lo + hi) / 2, w.localCz, part.rotationY)
       bodies.addStaticBox((hi - lo) / 2, w.hy, w.hz, px + r.x, py + w.localCy, pz + r.z, part.rotationY, w.friction ?? 0)
     }

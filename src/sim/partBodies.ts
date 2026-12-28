@@ -196,8 +196,9 @@ export class PartBodies {
     z: number,
     rotationY: number,
     friction: number,
+    tilt?: Quat,
   ): Body {
-    const body = this.bodyInterface.add({ kind: 'fixed', shape, position: [x, y, z], rotation: yaw(rotationY), friction })
+    const body = this.bodyInterface.add({ kind: 'fixed', shape, position: [x, y, z], rotation: tilt ?? yaw(rotationY), friction })
     this.file(body)
     return body
   }
@@ -218,7 +219,7 @@ export class PartBodies {
     return body
   }
 
-  /** static convex hull from part-local points, placed at the part pose (spur deck) */
+  /** static convex hull from part-local points, placed at the part pose (spur deck), or turned by `tilt` */
   addStaticHull(
     points: readonly { x: number; y: number; z: number }[],
     x: number,
@@ -226,7 +227,8 @@ export class PartBodies {
     z: number,
     rotationY: number,
     friction: number,
+    tilt?: Quat,
   ): Body {
-    return this.addStaticShape([{ kind: 'hull', points, half: [0, 0, 0] }], x, y, z, rotationY, friction)
+    return this.addStaticShape([{ kind: 'hull', points, half: [0, 0, 0] }], x, y, z, rotationY, friction, tilt)
   }
 }
