@@ -821,9 +821,10 @@ impl Viewport {
     }
 
     /// True while the scene has a retried, queued or interpolating frame to draw
-    /// at `refresh.next`.
+    /// at `refresh.next`. After an error none is drawn, and a paint must not wait for one.
     pub fn frame_due(&self, ring: &Ring) -> bool {
-        self.redraw_pending || self.refresh.pending.is_some() || self.follow.pending(ring)
+        self.error.get().is_none()
+            && (self.redraw_pending || self.refresh.pending.is_some() || self.follow.pending(ring))
     }
 
     /// True when `ring.ready` can bring a new frame to draw.
