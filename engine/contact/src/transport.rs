@@ -563,7 +563,7 @@ impl Factory {
             let ahead = (delta * 8.).clamp(Vector::splat(-0.15), Vector::splat(0.15));
             span.mins += ahead.min(Vector::ZERO);
             span.maxs += ahead.max(Vector::ZERO);
-            self.tree.insert_with_change_detection(span, id.0, 0.005);
+            query::track(&mut self.tree, span, id.0);
         }
         max_squared
     }

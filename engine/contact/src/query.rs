@@ -13,6 +13,15 @@ pub struct Hit {
     pub point: Vector,
 }
 
+/// Moves a leaf when its box has left the bounds it was given, which then get 5 mm to spare.
+/// Parry's own margin widens the leaf and not the nodes above it, and a query then misses a body that
+/// is still within the margin.
+pub(super) fn track(tree: &mut Bvh, bounds: Aabb, leaf: u32) {
+    if !tree.leaf_node(leaf).is_some_and(|n| n.contains_aabb(&bounds)) {
+        tree.insert(bounds.loosened(0.005), leaf);
+    }
+}
+
 impl Factory {
     pub fn bounds(&self, id: u32) -> Option<Aabb> {
         let h = self.handle(id)?;

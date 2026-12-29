@@ -2327,3 +2327,34 @@ fn a_carton_leaves_a_spiral_on_time_while_a_distant_bag_is_pressed() {
         "{time} s, {expected} s"
     );
 }
+
+#[test]
+fn a_query_finds_every_body_right_up_to_its_edge() {
+    let mut f = Factory::new(false);
+    powered_test_belt(&mut f);
+    for i in 0..24 {
+        // Some land on the belt and ride it, and the rest fall past it and spin.
+        let at = Vector::new(-3.8 + 0.3 * i as f32, 0.12 + 0.02 * (i % 5) as f32, 1.1 * (i % 3) as f32 - 0.6);
+        block(&mut f, Motion::Dynamic, at, Vector::splat(0.1));
+    }
+    let mut missed = Vec::new();
+    for tick in 0..240 {
+        f.step(DT);
+        f.ready();
+        for (key, c) in f.world.colliders.iter().filter(|(_, c)| c.enabled) {
+            let b = c.compute_aabb();
+            for (axis, low) in [(0, true), (0, false), (1, true), (1, false), (2, true), (2, false)] {
+                let mut face = b;
+                if low {
+                    face.maxs[axis] = b.mins[axis] + 1e-4;
+                } else {
+                    face.mins[axis] = b.maxs[axis] - 1e-4;
+                }
+                if !f.tree.intersect_aabb(&face).any(|leaf| leaf == key.0) {
+                    missed.push((tick, key.0));
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{} missed, first {:?}", missed.len(), missed[0]);
+}

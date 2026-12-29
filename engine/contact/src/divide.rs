@@ -68,8 +68,7 @@ impl Factory {
             for &c in w.bodies[h].colliders() {
                 let s = &mut w.colliders[c];
                 s.pose = from * s.local;
-                self.tree
-                    .insert_with_change_detection(s.compute_aabb(), c.0, 0.005);
+                query::track(&mut self.tree, s.compute_aabb(), c.0);
             }
         }
         self.parcels.moves = tools;

@@ -276,7 +276,7 @@ impl Work {
                     )
                     .loosened(reach + 0.001);
                     self.swept[j] = bounds;
-                    tree.insert_with_change_detection(bounds, key(ch), 0.005);
+                    query::track(tree, bounds, key(ch));
                 }
             }
         }
@@ -845,7 +845,7 @@ impl Work {
             for &handle in b.colliders() {
                 let collider = &mut w.colliders[handle];
                 collider.pose = next * collider.local;
-                tree.insert_with_change_detection(collider.compute_aabb(), key(handle), 0.005);
+                query::track(tree, collider.compute_aabb(), key(handle));
             }
         }
         self.supports.sort_unstable_by_key(|s| s.key);
