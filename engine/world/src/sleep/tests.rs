@@ -1002,3 +1002,135 @@ fn a_case_that_appears_in_front_of_a_sleeping_sensor_is_read_on_that_step() {
     }
     pair.same_state();
 }
+
+const FEEDER: &str = r#"oip Feeder {
+    input on: bool = "On";
+    param period: number = 1;
+    param item: string = "oip.box" { product: true };
+    param again: number = 100000;
+    output go: bool = "Go";
+    output made: int = "Made";
+    timer due = after(period, on && !previous(go));
+    write go = due;
+    component spawner { productParam: "item", intervalParam: "again", offset: [0, 0.3, 0],
+        runFrom: "go", countTagParam: "made" };
+}"#;
+
+/// The script decides when a spawner releases. Between two cases the part sleeps, and the spawner's own
+/// timer starts again from zero each time the script switches it on.
+#[test]
+fn a_spawner_its_script_holds_off_sleeps_between_cases() {
+    let hz = 100;
+    let doc = document(
+        json!([box_package("feeder", FEEDER)]),
+        json!([part("feeder", "feeder", 0., json!({}))]),
+    );
+    let mut pair = Pair::new(&doc, hz);
+    drive(&mut pair, &["On"]);
+    let mut slept = 0;
+    // Off for a second, on for 5.5 s, then off again.
+    for step in 0..900 {
+        match step {
+            100 => pair.set(json!({"On":true})),
+            650 => pair.set(json!({"On":false})),
+            _ => (),
+        }
+        pair.step();
+        slept += u32::from(asleep(&pair.resting, "feeder"));
+        assert_eq!(pair.resting.products(), pair.awake.products(), "step {step}");
+    }
+    // One case a second, each a few steps late since the script sees its own release a step later.
+    assert_eq!(pair.tag("feeder", "Made").as_f64(), Some(5.));
+    assert_eq!(pair.resting.products(), 5);
+    assert!(slept > 800, "slept {slept} of 900 steps");
+    pair.same_state();
+}
+
+/// A spawner that is switched on counts down to its next case on every step.
+#[test]
+fn a_running_spawner_stays_awake_until_it_is_switched_off() {
+    let script = FEEDER
+        .replace("again: number = 100000", "again: number = 0.5")
+        .replace("write go = due;", "write go = on;");
+    let doc = document(
+        json!([box_package("feeder", &script)]),
+        json!([part("feeder", "feeder", 0., json!({}))]),
+    );
+    let mut pair = Pair::new(&doc, 100);
+    drive(&mut pair, &["On"]);
+    for step in 0..600 {
+        match step {
+            0 | 400 => pair.set(json!({"On":true})),
+            220 => pair.set(json!({"On":false})),
+            _ => (),
+        }
+        pair.step();
+        let on = (2..220).contains(&step) || step > 401;
+        if on || (230..400).contains(&step) {
+            assert_eq!(asleep(&pair.resting, "feeder"), !on, "step {step}");
+        }
+    }
+    // A case at once and then one each half second: five in 2.2 s and four in the last 2 s.
+    assert_eq!(pair.tag("feeder", "Made").as_f64(), Some(9.));
+    pair.same_state();
+}
+
+/// Copies of a part often keep the default names of their signals. No controller reads these, so the
+/// copies sleep, and each still works with its own readings.
+#[test]
+fn copies_with_the_same_signal_names_sleep_when_no_controller_reads_them() {
+    let doc = case_line(
+        json!([station("reader", READER)]),
+        &[over("first", "reader", 1.5), over("last", "reader", 2.6)],
+    );
+    let mut pair = Pair::new(&doc, 100);
+    let names = ["Gap", "Seen", "Items", "Passed"];
+    let mut slept = [0; 2];
+    let mut apart = false;
+    for step in 0..2000 {
+        pair.step();
+        for (n, id) in slept.iter_mut().zip(["first", "last"]) {
+            *n += u32::from(asleep(&pair.resting, id));
+        }
+        let read = pair.resting.read_tags(&names);
+        assert_eq!(read, pair.awake.read_tags(&names), "step {step}");
+        for name in names {
+            assert_eq!(read[name], pair.tag("last", name), "{name} at step {step}");
+        }
+        apart |= pair.tag("first", "Items") != pair.tag("last", "Items");
+    }
+    assert!(apart, "the readers never saw different cases");
+    assert!(slept.iter().all(|&n| n > 800), "slept {slept:?} of 2000 steps");
+    // A case every 2 s. The first one reaches the readers 1.1 m apart about 1.5 s and 2.6 s after the start,
+    // and each reader also counts its empty start as an edge.
+    for (id, cases) in [("first", 10.), ("last", 9.)] {
+        let passed = pair.tag(id, "Passed").as_f64().unwrap() - 1.;
+        assert!((passed - cases).abs() <= 1., "{id} counted {passed}");
+    }
+    pair.same_state();
+}
+
+/// The same copies with a controller that reads the shared count: the last one decides it on every step.
+#[test]
+fn copies_that_share_a_signal_a_controller_reads_stay_awake() {
+    let mut doc = case_line(
+        json!([station("reader", READER)]),
+        &[over("first", "reader", 1.5), over("last", "reader", 2.6)],
+    );
+    doc["stProgram"] = "VAR_INPUT Passed : DINT; END_VAR VAR_OUTPUT Count : DINT; END_VAR Count := Passed;".into();
+    let mut pair = Pair::new(&doc, 100);
+    let mut before = Value::Null;
+    for step in 0..1200 {
+        pair.step();
+        assert_eq!(pair.resting.outputs(), pair.awake.outputs());
+        for id in ["first", "last"] {
+            assert!(step < 3 || !asleep(&pair.resting, id), "{id} slept at step {step}");
+        }
+        if step > 3 {
+            let count = &pair.resting.outputs()["Count"];
+            assert_eq!(count.as_f64(), before.as_f64(), "step {step}");
+        }
+        before = pair.tag("last", "Passed");
+    }
+    assert!(before.as_f64() > Some(2.));
+}

@@ -368,9 +368,10 @@ impl Device {
 
     /// Whether this device can ever leave the step loop. It must depend only on
     /// signals, timers, its own motion and the cargo its sensors reach.
+    /// A spawner can rest while it is switched off, since its timer then stays at zero.
     pub(super) fn can_rest(&self) -> bool {
         let logic = self.components.iter().filter(|c| c.code == LOGIC).count();
-        !self.has_source
+        self.queue.is_none()
             && logic <= 1
             && !matches!(self.panel.as_deref(), Some(Panel::Scanner(_)))
             && self.components.iter().all(|c| match &c.op {
@@ -384,6 +385,7 @@ impl Device {
                 | Operation::Cargo(_)
                 | Operation::Zone(_)
                 | Operation::LoadCell(_)
+                | Operation::Source { .. }
                 | Operation::Sink(_) => true,
                 Operation::Row(row) => row.speed.is_none(),
                 _ => false,
@@ -1165,6 +1167,7 @@ impl Device {
                         }
                     };
                     let enabled = *configured && on;
+                    still &= !enabled;
                     let release = self.plan.component_source(row, extension, enabled, dt);
                     let total = if let Some(queue) = &mut self.queue {
                         queue.start = release;

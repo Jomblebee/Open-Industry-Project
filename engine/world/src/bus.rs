@@ -210,6 +210,8 @@ pub(crate) struct Bus {
     binding: Option<usize>,
     wake: Vec<Wake>,
     writers: Vec<usize>,
+    /// More than one part writes this pin, and at least one writer is a script or asleep.
+    shared: Vec<bool>,
     transient: Vec<usize>,
     sensors: HashMap<String, usize>,
     controller_inputs: usize,
@@ -242,6 +244,7 @@ impl Bus {
         *self.sensors.entry(name.to_owned()).or_insert_with(|| {
             self.samples.push(Signal::default());
             self.writers.push(OPEN);
+            self.shared.push(false);
             self.samples.len() - 1
         })
     }
@@ -272,15 +275,46 @@ impl Bus {
     pub fn writer(&mut self, pin: usize, row: usize) {
         if self.writers[pin] != OPEN {
             self.shared(pin);
-            self.republish(row);
+            if self.ordered(pin) {
+                self.republish(row);
+            }
         }
         self.writers[pin] = row;
     }
 
     fn shared(&mut self, pin: usize) {
         if self.writers[pin] < self.wake.len() {
-            self.republish(self.writers[pin]);
+            self.shared[pin] = true;
+            if self.ordered(pin) {
+                self.republish(self.writers[pin]);
+            }
         }
+    }
+
+    /// A controller reads this signal, so the last part in scene order has to
+    /// decide its value. No part reads another part's signal, so without a
+    /// controller the writers need no order and may sleep.
+    fn ordered(&self, pin: usize) -> bool {
+        pin < self.controller_inputs
+    }
+
+    /// Several parts write this signal and no controller reads it. Its sample is
+    /// not kept in order, so read the value from the frame of the last part that has it.
+    pub fn unordered(&self, pin: usize) -> bool {
+        self.shared[pin] && !self.ordered(pin)
+    }
+
+    /// Whether a resting part may leave this signal without keeping its sample,
+    /// since another part writes it and no controller reads it.
+    pub(crate) fn leaves(&self, pin: usize) -> bool {
+        let leaves = !self.sole_writer(pin) && !self.ordered(pin);
+        debug_assert!(!leaves || self.shared[pin], "a visited part publishes its signals");
+        leaves
+    }
+
+    /// Another writer can overwrite this pin between two runs of its script.
+    pub fn is_shared(&self, pin: usize) -> bool {
+        self.shared[pin]
     }
 
     fn republish(&mut self, row: usize) {
@@ -430,7 +464,11 @@ impl Bus {
         if pin != OPEN {
             self.shared(pin);
             if let Some(part) = self.sleep.keeper(pin) {
-                self.sleep.bar(part);
+                if self.ordered(pin) {
+                    self.sleep.bar(part);
+                } else {
+                    self.shared[pin] = true;
+                }
                 self.sleep.yield_count(pin);
             }
             self.samples[pin] = sample;

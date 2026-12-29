@@ -198,7 +198,7 @@ A [subscription](../engine/signals/src/subscriptions.rs) identifies each
 logic reader of a drive. A changed command wakes its readers. An edge,
 running timer, changing state or changing local feedback requests another
 evaluation. A settled placement retains its output image. Writers that
-share a slot republish in placement order, even while asleep. Each placement
+share a slot a controller reads republish in placement order, even while asleep. Each placement
 keeps its own previous values. An edit or controller rebind restores the
 completed sensor image before the next pending scan. Repeated external
 controller images reuse their bound columns. Republishing an unchanged
@@ -251,9 +251,15 @@ since the PLC may read every pulse, so the step advances the distance and pulse 
 each sleeping conveyor without running the rest of it. A script that reads its own
 encoder keeps the conveyor awake while it moves.
 
-A flex conveyor, turntable, servo, text port, barcode scanner or cargo source
-stays awake. So does a part that shares an
-output signal with another, because placement order decides the value. The
+A component spawner sleeps while its script or run signal holds it off, since its
+timer then stays at zero. While it is on, it counts down on every step.
+
+A flex conveyor, turntable, servo, text port, barcode scanner, batch spawner or feed
+stays awake. So does a part that shares an output signal with another if a
+controller reads the signal, because placement order decides the value. Without
+such a reader the parts may sleep: no part reads another part's signal, so copies of
+a part can keep its default names. A project test or a tag read then takes the value
+from the last part in scene order that has the signal. The
 industrial line loop has its own list of parts and does not use this one.
 
 The results equal those of a run that visits every part. `oip-headless --wake-all-parts`

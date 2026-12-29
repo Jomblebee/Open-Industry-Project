@@ -114,6 +114,7 @@ fn text_readers_see_retained_logic_cells_and_the_last_physical_writer() {
     let mut commands = tags(json!({"Drive":true}));
     bus.bind(&commands, &commands);
     let text = bus.text_input("Sense");
+    bus.complete_controller_inputs();
     let mut panel = Panel::bind(copy("Drive", "Sense"), &mut bus, &commands);
     bus.finish();
     let empty = Tags::new();
@@ -433,6 +434,9 @@ fn sleeping_writers_republish_in_placement_order_after_overrides() {
     let empty = Tags::new();
     let commands = tags(json!({"A":true, "B":false}));
     bus.bind(&commands, &commands);
+    // A controller reads it, so its writers keep their order.
+    bus.sensor("Shared");
+    bus.complete_controller_inputs();
     let mut first = Panel::bind(copy("A", "Shared"), &mut bus, &commands);
     let mut last = Panel::bind(copy("B", "Shared"), &mut bus, &commands);
     let shared = bus.sensor("Shared");
@@ -451,4 +455,28 @@ fn sleeping_writers_republish_in_placement_order_after_overrides() {
         }
     }
     assert_eq!((first.scans(), last.scans()), (1, 1));
+}
+
+/// No controller reads the shared name, so the writers run only when their own input changes. Each frame
+/// still shows its own value, whatever the other writer left on the bus.
+#[test]
+fn writers_that_share_an_unread_name_keep_their_own_frames() {
+    let mut bus = Bus::default();
+    let empty = Tags::new();
+    let commands = tags(json!({"A":false, "B":false}));
+    bus.bind(&commands, &commands);
+    let mut first = Panel::bind(copy("A", "Shared"), &mut bus, &commands);
+    let mut last = Panel::bind(copy("B", "Shared"), &mut bus, &commands);
+    bus.finish();
+    // Each change leaves the bus with a value that one of the frames does not have yet.
+    for [a, b] in [[false, false], [true, false], [true, true], [false, true], [true, true], [false, false]] {
+        bus.reload(&tags(json!({"A":a, "B":b})));
+        bus.begin_step();
+        first.run(&mut bus, &empty);
+        last.run(&mut bus, &empty);
+        assert_eq!(first.frame.tags["Shared"], a);
+        assert_eq!(last.frame.tags["Shared"], b);
+    }
+    // The first scan, then one for each change of A (four) and of B (two).
+    assert_eq!((first.scans(), last.scans()), (5, 3));
 }

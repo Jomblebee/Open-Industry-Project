@@ -191,12 +191,18 @@ impl Logic {
                 .eq(self.outputs.iter().map(|&(pin, _)| pin))
     }
 
-    /// With one writer and one fixed field per port, the bus still holds
-    /// this placement's last sample. Only changed cells need a frame write.
+    /// With one fixed field per port, the bus still holds this placement's last
+    /// sample on an unshared pin. Another writer's value on a shared pin says
+    /// nothing about this frame, so there the frame itself is compared.
     pub(super) fn publish_aligned(&self, outputs: &[f64], bus: &mut Bus, tags: &mut Fields) {
         for (i, (&value, &(pin, bit))) in outputs.iter().zip(&self.outputs).enumerate() {
-            let old = &mut bus.samples[pin];
             let sample = Signal::number(value, bit);
+            let old = if bus.is_shared(pin) {
+                bus.samples[pin] = sample;
+                &mut Signal::read(&tags[i])
+            } else {
+                &mut bus.samples[pin]
+            };
             if old.kind != sample.kind || old.value.to_bits() != value.to_bits() {
                 *old = sample;
                 *tags.get_index_mut(i).unwrap().1 = sample.json();

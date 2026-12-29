@@ -140,7 +140,9 @@ impl Source {
                 // the controller initializer. After it, read the PLC cell.
                 if first || watch.is_none() {
                     match *pin {
-                        Physical::Scalar(i) if world.bus.samples[i].kind != 0 => {
+                        Physical::Scalar(i)
+                            if world.bus.samples[i].kind != 0 && !world.bus.unordered(i) =>
+                        {
                             *held = world.bus.samples[i].json();
                         }
                         Physical::Text(i) => {

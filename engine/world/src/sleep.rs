@@ -301,11 +301,17 @@ impl crate::bus::Bus {
             return;
         }
         let mut pins = std::mem::take(&mut self.sleep.kept[row]);
-        // Text and a signal with another writer are written every step.
+        // Text is written every step. So is a signal with another writer, if a controller reads it.
         let alone = device.physical_pins(&part.frame, self).all(|pin| {
-            let Some(pin) = pin.filter(|&pin| self.sole_writer(pin)) else {
+            let Some(pin) = pin else {
                 return false;
             };
+            if self.leaves(pin) {
+                return true;
+            }
+            if !self.sole_writer(pin) {
+                return false;
+            }
             if pin != OPEN && !pins.contains(&pin) {
                 pins.push(pin);
             }
