@@ -158,7 +158,7 @@ pub(crate) fn snapshot(hwnd: isize) -> Option<(u32, u32, Vec<u8>)> {
     Some((w, h, out))
 }
 
-pub(super) struct Overlay {
+pub(crate) struct Overlay {
     hwnd: isize,
     data: Arc<Mutex<PlaneData>>,
 }
@@ -312,14 +312,14 @@ impl PanelPresenter {
                     if pass.dirty(hwnd) || resized {
                         if let Ok(Some(frame)) = acquire_surface_texture(&surface, &device, &config) {
                             let view = frame.texture.create_view(&Default::default());
-                            pass.sync(&device, &queue, hwnd, [config.width, config.height]);
+                            pass.sync(&device, &queue, hwnd);
                             pass.composite(&device, &queue, &view, None);
                             queue.present(frame);
                         }
                     }
                     let captures = take_captures(hwnd);
                     if !captures.is_empty() {
-                        pass.sync(&device, &queue, hwnd, [config.width, config.height]);
+                        pass.sync(&device, &queue, hwnd);
                         let image = pass.readback(&device, &queue, [config.width, config.height], None);
                         for tx in captures {
                             let _ = tx.try_send(image.clone());

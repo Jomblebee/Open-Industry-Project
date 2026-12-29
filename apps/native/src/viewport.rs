@@ -728,7 +728,7 @@ impl Viewport {
                 .draw(scene_view, vp, cull);
             let surf_size = [self.surface_config.width, self.surface_config.height];
             let scene_rect = self.layer.scene_rect_norm(surf_size);
-            self.overlay.sync(&self.device, &self.queue, self.hwnd, surf_size);
+            self.overlay.sync(&self.device, &self.queue, self.hwnd);
             self.overlay.composite(&self.device, &self.queue, &view, Some(scene_rect));
         }
         let cpu = edits + start.elapsed();
@@ -845,7 +845,7 @@ impl Viewport {
         let view = frame.texture.create_view(&Default::default());
         let surf_size = [self.surface_config.width, self.surface_config.height];
         let scene_rect = self.layer.scene_rect_norm(surf_size);
-        self.overlay.sync(&self.device, &self.queue, self.hwnd, surf_size);
+        self.overlay.sync(&self.device, &self.queue, self.hwnd);
         self.overlay.composite(&self.device, &self.queue, &view, Some(scene_rect));
         self.check()?;
         self.queue.present(frame);
@@ -876,19 +876,19 @@ impl Viewport {
                     match acquire_surface_texture(&self.picture.surface, &self.device, &self.surface_config) {
                         Ok(Some(frame)) => {
                             let view = frame.texture.create_view(&Default::default());
-                            self.overlay.sync(&self.device, &self.queue, self.hwnd, surf_size);
+                            self.overlay.sync(&self.device, &self.queue, self.hwnd);
                             self.overlay.composite(&self.device, &self.queue, &view, None);
                             self.queue.present(frame);
                         }
                         Ok(None) => {}
                         // Take the paint anyway. The next one tries again, and
                         // this loop does not spin on a surface that is gone.
-                        Err(_) => self.overlay.sync(&self.device, &self.queue, self.hwnd, surf_size),
+                        Err(_) => self.overlay.sync(&self.device, &self.queue, self.hwnd),
                     }
                 }
                 let captures = crate::chromium::overlay_unix::take_captures(self.hwnd);
                 if !captures.is_empty() {
-                    self.overlay.sync(&self.device, &self.queue, self.hwnd, surf_size);
+                    self.overlay.sync(&self.device, &self.queue, self.hwnd);
                     let image = self.overlay.readback(&self.device, &self.queue, surf_size, None);
                     for tx in captures {
                         let _ = tx.try_send(image.clone());
@@ -949,7 +949,7 @@ impl Viewport {
             self.sync_unix_surface();
             let surf_size = [self.surface_config.width, self.surface_config.height];
             let scene_rect = self.layer.scene_rect_norm(surf_size);
-            self.overlay.sync(&self.device, &self.queue, self.hwnd, surf_size);
+            self.overlay.sync(&self.device, &self.queue, self.hwnd);
             let image = self
                 .overlay
                 .readback(&self.device, &self.queue, surf_size, Some(scene_rect));

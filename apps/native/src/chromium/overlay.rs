@@ -7,7 +7,7 @@ use std::time::Duration;
 
 /// How one paint went, and the time it held the thread at each wait.
 #[derive(Default)]
-pub(super) struct Paint {
+pub(crate) struct Paint {
     pub shown: bool,
     pub open: Duration,
     pub wait: Duration,

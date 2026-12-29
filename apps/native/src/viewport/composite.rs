@@ -37,6 +37,13 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// A list's place as fractions of the page's picture, which is stretched over the whole surface. On a scaled
+/// Wayland screen a panel's surface has more pixels than that picture, so its size must not be used here.
+fn popup_rect(at: (i32, i32), size: (u32, u32), view: (u32, u32)) -> [f32; 4] {
+    let (w, h) = (view.0 as f32, view.1 as f32);
+    [at.0 as f32 / w, at.1 as f32 / h, size.0 as f32 / w, size.1 as f32 / h]
+}
+
 struct PlaneTex {
     size: (u32, u32),
     texture: wgpu::Texture,
@@ -260,7 +267,7 @@ impl OverlayPass {
         queue.write_buffer(&plane.uniform, 0, bytemuck::cast_slice(&rect));
     }
 
-    pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, hwnd: isize, surface_size: [u32; 2]) {
+    pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, hwnd: isize) {
         if !self.dirty(hwnd) {
             return;
         }
@@ -278,9 +285,7 @@ impl OverlayPass {
             [0.0, 0.0, 1.0, 1.0],
         );
         if let Some(((px, py), psize, pbgra)) = popup {
-            let sw = surface_size[0].max(1) as f32;
-            let sh = surface_size[1].max(1) as f32;
-            let rect = [px as f32 / sw, py as f32 / sh, psize.0 as f32 / sw, psize.1 as f32 / sh];
+            let rect = popup_rect((px, py), psize, view_size);
             Self::upload(
                 device,
                 queue,
@@ -433,5 +438,38 @@ impl OverlayPass {
         drop(mapped);
         buffer.unmap();
         Some((w, h, bgra))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chromium::overlay_unix::Overlay;
+    use cef::Rect;
+
+    /// A panel's surface of 800 x 600 over a page that Chromium painted at 400 x 300, as on Wayland at 200 %.
+    #[test]
+    fn a_list_is_drawn_at_its_field_on_a_surface_larger_than_the_page() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let hwnd = -201;
+        let mut overlay = Overlay::new(hwnd).unwrap();
+        overlay.paint_pixels(&[0, 0, 0, 255].repeat(400 * 300), (400, 300), false).unwrap();
+        overlay.popup(Some(&Rect { x: 200, y: 150, width: 100, height: 60 }), 1.0).unwrap();
+        overlay.paint_pixels(&[255; 100 * 60 * 4], (100, 60), true).unwrap();
+
+        let mut pass = OverlayPass::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+        pass.sync(&device, &queue, hwnd);
+        let (w, _, bgra) = pass.readback(&device, &queue, [800, 600], None).unwrap();
+        let lit: Vec<_> = (0..bgra.len() / 4).filter(|i| bgra[i * 4] > 127)
+            .map(|i| (i as u32 % w, i as u32 / w)).collect();
+        let x = lit.iter().map(|p| p.0);
+        let y = lit.iter().map(|p| p.1);
+        assert_eq!((x.clone().min(), y.clone().min()), (Some(400), Some(300)));
+        assert_eq!((x.max(), y.max()), (Some(599), Some(419)));
     }
 }
