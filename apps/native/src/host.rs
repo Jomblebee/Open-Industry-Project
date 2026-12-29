@@ -584,10 +584,11 @@ fn render(
                 continue;
             }
             if job.data.starts_with(&1u32.to_le_bytes())
-                && viewport.as_ref().map_or(true, |(v, _)| v.device_lost())
+                && viewport.as_ref().map_or(true, |(v, _)| v.failed())
             {
-                // Windows makes no device on an adapter until the last holder of
-                // the removed one lets go. That is this viewport, which also has
+                // Any error stays with its viewport, so a retry needs a new one.
+                // After a loss, Windows makes no device on an adapter until the
+                // last holder of the removed one lets go. That is this viewport, which also has
                 // to leave the window, and the layers of the editor. Until then,
                 // or while a driver is replaced, only the software one is left.
                 drop(viewport);
