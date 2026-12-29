@@ -463,10 +463,17 @@ impl Viewport {
         self.lost.get().is_some()
     }
 
+    /// Nothing draws the scene again before the page starts over.
+    pub fn failed(&self) -> bool {
+        self.device_lost() || self.error.get().is_some()
+    }
+
     /// The page starts over when it reads that the device is gone. Any call
-    /// can be the first to fail, each with a message of its own.
+    /// can be the first to fail, each with a message of its own. Without memory
+    /// that is about a texture nobody made, so name the first error instead.
     pub fn fault(&self, error: String) -> String {
-        if self.device_lost() { self.lost.get().cloned().unwrap_or(error) } else { error }
+        let first = if self.device_lost() { &self.lost } else { &self.error };
+        first.get().cloned().unwrap_or(error)
     }
 
     pub fn timings(&mut self, ring: &mut Ring) -> Result<Vec<u8>, String> {
@@ -779,12 +786,16 @@ impl Viewport {
     }
 
     pub fn motion_wait(&self, ring: &Ring) -> Option<Duration> {
-        if self.error.get().is_some() || self.pending_retry.is_some() {
+        if self.pending_retry.is_some() {
             return None;
         }
+        // An error stops the scene, not the editor, whose next paint names it.
         #[cfg(unix)]
         if self.overlay.dirty(self.hwnd) || crate::chromium::overlay_unix::capture_pending(self.hwnd) {
             return Some(Duration::ZERO);
+        }
+        if self.error.get().is_some() {
+            return None;
         }
         let now = Instant::now();
         let next_wait = || {
@@ -854,21 +865,26 @@ impl Viewport {
                 return;
             }
         }
-        let Some((camera, cull)) = self.camera else {
+        let Some((camera, cull)) = self.camera.filter(|_| self.error.get().is_none()) else {
             #[cfg(unix)]
             {
                 let surf_size = {
                     self.sync_unix_surface();
                     [self.surface_config.width, self.surface_config.height]
                 };
-                if self.overlay.dirty(self.hwnd)
-                    && let Ok(Some(frame)) =
-                        acquire_surface_texture(&self.picture.surface, &self.device, &self.surface_config)
-                {
-                    let view = frame.texture.create_view(&Default::default());
-                    self.overlay.sync(&self.device, &self.queue, self.hwnd, surf_size);
-                    self.overlay.composite(&self.device, &self.queue, &view, None);
-                    self.queue.present(frame);
+                if self.overlay.dirty(self.hwnd) {
+                    match acquire_surface_texture(&self.picture.surface, &self.device, &self.surface_config) {
+                        Ok(Some(frame)) => {
+                            let view = frame.texture.create_view(&Default::default());
+                            self.overlay.sync(&self.device, &self.queue, self.hwnd, surf_size);
+                            self.overlay.composite(&self.device, &self.queue, &view, None);
+                            self.queue.present(frame);
+                        }
+                        Ok(None) => {}
+                        // Take the paint anyway. The next one tries again, and
+                        // this loop does not spin on a surface that is gone.
+                        Err(_) => self.overlay.sync(&self.device, &self.queue, self.hwnd, surf_size),
+                    }
                 }
                 let captures = crate::chromium::overlay_unix::take_captures(self.hwnd);
                 if !captures.is_empty() {
