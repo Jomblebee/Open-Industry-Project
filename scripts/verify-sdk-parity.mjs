@@ -51,7 +51,7 @@ try {
           while (pending.length) {
             const message = pending.shift()
             if (message.type === type) return message
-            assert.ok(['alive', 'frame'].includes(message.type), JSON.stringify(message).slice(0, 350))
+            assert.ok(['alive', 'frame', 'reused'].includes(message.type), JSON.stringify(message).slice(0, 350))
           }
           w.pump()
         }

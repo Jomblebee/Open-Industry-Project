@@ -1,6 +1,7 @@
 //! Whole-unit compilation. Grammar, layout, scalar checks and Wasm emission
 //! are shared with the individual passes used for editor queries.
 mod array_ports;
+pub(crate) mod codec;
 mod ports;
 use crate::standard_records;
 use crate::{
@@ -90,7 +91,7 @@ impl Field {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Record {
     pub name: String,
     pub fields: Vec<Field>,
@@ -102,11 +103,13 @@ pub struct Record {
     instances: u32,
 }
 
+#[derive(Clone)]
 pub struct Endpoint {
     pub path: String,
     pub offset: u32,
 }
 
+#[derive(Clone)]
 pub struct Connection {
     pub(crate) range: Option<(Scalar, i128, i128, String)>,
     pub alias: bool,
@@ -145,6 +148,7 @@ impl Connection {
     }
 }
 
+#[derive(Clone)]
 pub struct Task {
     pub resource: Option<usize>,
     pub trigger: Option<Endpoint>,
@@ -154,6 +158,7 @@ pub struct Task {
     span: Span,
 }
 
+#[derive(Clone)]
 pub struct Instance {
     pub blocks: Vec<ScheduledBlock>,
     pub resource: Option<usize>,
@@ -167,6 +172,7 @@ pub struct Instance {
     spans: [Span; 3],
 }
 
+#[derive(Clone)]
 pub struct ScheduledBlock {
     pub name: String,
     pub task: usize,
@@ -175,6 +181,7 @@ pub struct ScheduledBlock {
 }
 
 /// Instances share code. Each has its own region in the controller arena.
+#[derive(Clone)]
 pub struct Schedule {
     pub paths: Vec<connections::paths::Port>,
     pub resource: String,
@@ -263,6 +270,7 @@ impl Schedule {
     }
 }
 
+#[derive(Clone)]
 pub struct Image {
     pub schedule: Option<Schedule>,
     scratch_start: u32,

@@ -85,6 +85,8 @@ async function open(world: boolean) {
     return
   }
   if (web) {
+    // The last run's engine, freed for this one.
+    if (linked) return
     const { webWorld } = await import('./webWorld')
     linked = await webWorld(bytes => {
       if (!review) return session!.receive(bytes)
@@ -188,6 +190,8 @@ async function connect() {
   session = new NativeWorldSession({
     open, close, legacy, web,
     async prepareModules() { await linked?.prepareModules() },
+    recycle: () => linked?.recycle() === true,
+    programImage(image) { linked?.programImage(image) },
     transfer() { queue = queue.then(() => session!.transfer()).catch(fail) },
     prepare,
     initialize: send,

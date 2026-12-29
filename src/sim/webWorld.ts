@@ -27,6 +27,7 @@ export async function warmWebWorld() {
  * whole fixed steps. Keep the pipe's send/receive order, even during a handoff. */
 export async function webWorld(receive: (bytes: Uint8Array) => boolean, fail: (e: unknown) => void) {
   let closed = false
+  let modules = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const [world, bytes] = await Promise.all([
     openWorld(packet => { if (!closed && !receive(packet)) closed = true }),
@@ -79,7 +80,20 @@ export async function webWorld(receive: (bytes: Uint8Array) => boolean, fail: (e
     } catch (error) { fail(error) }
   }
   return {
-    prepareModules: world.prepareModules,
+    prepareModules() {
+      modules = true
+      return world.prepareModules()
+    },
+    programImage: world.programImage,
+    /** Free the stopped run for the next one. A controller module leaves a thread, which only close ends. */
+    recycle() {
+      if (closed || modules) return false
+      clearTimeout(timer)
+      live = false
+      coarseUntil = 0
+      world.freeRun()
+      return true
+    },
     send(data: Uint8Array) {
       if (closed) throw Error('Simulation closed')
       clearTimeout(timer)

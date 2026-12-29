@@ -416,6 +416,7 @@ export function createHostedProgram(host: CompilerHost, source: string): Compile
       const err = host.hostCall!(id, 17, new Uint8Array(buf))
       if (err.length) throw Error(utf8.decode(err))
     },
+    exportImage: () => host.hostCall!(id, 18) as Uint8Array<ArrayBuffer>,
     captureArena: () => views.U8.slice(),
     restoreArena(bytes: Uint8Array) {
       if (bytes.length !== views.U8.length) throw new Error('PLC arena size mismatch')

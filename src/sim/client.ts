@@ -483,6 +483,7 @@ export class SimClient {
 
   private releaseWorker(): void {
     this.sentPackages.clear()
+    this.keptPrograms = new Set()
     this.worker?.terminate()
     this.worker = null
     this.physicsInfo = null
@@ -548,6 +549,8 @@ export class SimClient {
   // The worker keeps a registration after its last placement is removed.
   // It still needs edits before the next placement of that definition.
   private readonly sentPackages = new Set<string>()
+  /** the sources of the programs last attached in this worker */
+  private keptPrograms: ReadonlySet<string> = new Set()
   private rememberPackages(packages: SceneJSON['packages']): void {
     if (packages) for (const pkg of packages) this.sentPackages.add(pkg.id)
   }
@@ -802,10 +805,24 @@ export class SimClient {
     if (!this._running || runs.length === 0) return
     // The editor has already checked and wired this source. Reuse just the
     // port names for native startup, leaving all controller state in Rust.
-    const ports = this.linkedWorld && links ? nativePorts(Array.isArray(links) ? links : [links]) : undefined
+    const all = !links ? [] : Array.isArray(links) ? links : [links]
+    const ports = this.linkedWorld && links ? nativePorts(all) : undefined
     this.programChanges++
-    this.post(ports ? { type: 'runProgram', runs, nativePorts: ports } : { type: 'runProgram', runs })
+    if (ports) {
+      const programImages = this.newProgramImages(runs, all)
+      this.post({ type: 'runProgram', runs, nativePorts: ports, ...(programImages.length && { programImages }) },
+        programImages.map(image => image.buffer))
+    } else this.post({ type: 'runProgram', runs })
     if (Object.keys(this.forces).length > 0) this.post({ type: 'setForces', forces: this.forces })
+  }
+
+  /** The compiled programs the worker's engine does not have yet. It keeps the last ones attached through Stop. The
+   *  desktop runs each world in a process of its own and compiles there. */
+  private newProgramImages(runs: PlcRun[], links: LocalPlcLink[]): Uint8Array<ArrayBuffer>[] {
+    if ((globalThis as { __oipNative?: unknown }).__oipNative) return []
+    const had = this.keptPrograms
+    this.keptPrograms = new Set(runs.map(run => run.source))
+    return links.flatMap((link, i) => had.has(runs[i]!.source) ? [] : link.programImage() ?? [])
   }
 
   /** detach the ST program; custom-part behaviors idle on their next step */
@@ -881,7 +898,7 @@ export class SimClient {
     this.releaseWorker()
   }
 
-  private post(msg: MainToWorker): void {
+  private post(msg: MainToWorker, transfer: Transferable[] = []): void {
     this.postTap?.(msg)
     // every caller but start()/prewarm() guards on _running, and those ensure the
     // worker first, so a null worker here means "not running" → nothing to send
@@ -890,6 +907,6 @@ export class SimClient {
       this.nativeLayout = undefined
       this.framePoses.releasePublication()
     }
-    this.worker?.postMessage(msg)
+    this.worker?.postMessage(msg, transfer)
   }
 }

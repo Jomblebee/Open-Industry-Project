@@ -282,7 +282,7 @@ pub(crate) fn derive_ports(runs: &[Value]) -> Result<Vec<Value>, String> {
 #[derive(Debug, Default)]
 pub(crate) struct ControllerBinding {
     pub(crate) config: Value,
-    outputs: HashSet<String>,
+    pub(crate) outputs: HashSet<String>,
 }
 
 pub(crate) fn controller_for_runs(
@@ -584,6 +584,15 @@ fn compile_session<'a>(
     request: &Value,
     commands: impl Iterator<Item = &'a Value>,
 ) -> Result<Value, String> {
+    let plc = session_controller(request, commands)?;
+    compile_with_controller(plan, request, plc)
+}
+
+/// The controller a session starts with, and every output it or an external driver owns.
+pub(crate) fn session_controller<'a>(
+    request: &Value,
+    commands: impl Iterator<Item = &'a Value>,
+) -> Result<ControllerBinding, String> {
     let mut plc = controller(request)?;
     for command in commands.filter(|cmd| cmd["type"] == "setDrivenTags") {
         for tag in command["tags"].as_array().ok_or("missing driven tags")? {
@@ -593,7 +602,7 @@ fn compile_session<'a>(
             }
         }
     }
-    compile_with_controller(plan, request, plc)
+    Ok(plc)
 }
 
 pub(crate) fn compile_with_controller(

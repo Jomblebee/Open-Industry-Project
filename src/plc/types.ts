@@ -1075,6 +1075,8 @@ export interface CompiledProgram {
   restoreMotion?(bytes: Uint8Array): void
   /** Exact declaration and arena shape for applying new code between scans. */
   stateLayout?(sourceDeclarations?: Ast): string | null
+  /** The compiled program as bytes. The simulation engine holds the same compiler and runs them without compiling. */
+  exportImage?(): Uint8Array<ArrayBuffer>
   captureArena?(): Uint8Array | null
   restoreArena?(bytes: Uint8Array): void
   /** Hold values through every scan, whatever the program writes to them, until this is called again: the whole set

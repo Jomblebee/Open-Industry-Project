@@ -3705,6 +3705,11 @@ impl HostedController {
         self.timeline.restore(&values).map_err(|e| e.to_owned())
     }
 
+    /// The compiled program as bytes, for another module of the same compiler (`Image::import`).
+    pub fn export_image(&self) -> Vec<u8> {
+        self.image.export(&self.source)
+    }
+
     pub fn capture_motion(&self) -> Vec<u8> {
         match direct::capture_motion_bytes(self.ctrl_id) {
             Some(bytes) => {

@@ -380,6 +380,11 @@ export class LocalPlcLink implements PlcLink {
     return !!this.prog.compactStorage
   }
 
+  /** The program this link compiled, for the simulation engine (CompiledProgram.exportImage). */
+  programImage(): Uint8Array<ArrayBuffer> | undefined {
+    return this.prog.exportImage?.()
+  }
+
   supportsNativeWorld(): boolean {
     if (this.#forcing) return false
     if (this.prog.storedByWorld) return true

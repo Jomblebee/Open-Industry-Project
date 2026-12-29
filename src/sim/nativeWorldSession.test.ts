@@ -107,6 +107,32 @@ describe('native editor simulation', () => {
     expect(run.legacy.slice(1)).toEqual([...pending, { type: 'beginStepping' }])
   })
 
+  it.each([true, false])('hands the page programs over before the compile that needs them, and opens again only when the engine was not kept (%s)', async kept => {
+    const run = setup()
+    const order: unknown[] = []
+    const image = Uint8Array.of(1, 2)
+    Object.assign(run.session['io'], {
+      recycle: () => (order.push('recycle'), kept),
+      programImage: (bytes: Uint8Array) => order.push(bytes, run.sent.length),
+    })
+    const program = (source: string): MainToWorker => ({ type: 'runProgram', programImages: [image],
+      runs: [{ controller: null, source, wired: { inputs: [], outputs: [] } }] })
+    for (let i = 0; i < 2; i++) {
+      await run.send(run.start)
+      await run.send(program('source'))
+      await run.send({ type: 'beginStepping' })
+      if (i === 0) await run.send({ type: 'stop' })
+    }
+    expect(order.filter(o => o !== 'recycle')).toEqual([image, 0, image, run.sent.map(m => (m as { type: string }).type).lastIndexOf('compile')])
+    expect(order.filter(o => o === 'recycle')).toHaveLength(1)
+    expect(run.opened).toEqual(kept ? [true, true] : [true, 'close', true])
+    const at = run.sent.length
+    await run.send(program('replacement'))
+    expect(order.slice(-2)).toEqual([image, at])
+    expect(JSON.stringify(run.sent)).not.toContain('programImages')
+    expect(run.legacy).toEqual([])
+  })
+
   it('waits for a delayed attachment before validating a signed array force', async () => {
     const run = setup()
     await run.send({ ...run.start, deferStepping: false })

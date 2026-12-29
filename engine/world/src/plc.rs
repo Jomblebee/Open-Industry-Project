@@ -18,6 +18,7 @@ mod carry;
 mod device;
 mod fault;
 mod group;
+pub(crate) mod kept;
 mod module;
 mod text;
 mod watch;
@@ -517,11 +518,13 @@ pub(super) fn compile_controller<'a>(
     network: impl Iterator<Item = &'a str>,
 ) -> Result<(Vec<u16>, Image), String> {
     let source: Vec<_> = text.trim_start_matches('\u{feff}').encode_utf16().collect();
-    let mut image = Compiler::default().compile(&source).ok_or_else(|| {
-        oip_plc_compiler::diagnose(&source)
-            .first()
-            .map(|d| format!("{}:{}: {}", d.line, d.column, d.message))
-            .unwrap_or_else(|| "Native PLC compilation failed".to_owned())
+    let mut image = kept::image(&source, || {
+        Compiler::default().compile(&source).ok_or_else(|| {
+            oip_plc_compiler::diagnose(&source)
+                .first()
+                .map(|d| format!("{}:{}: {}", d.line, d.column, d.message))
+                .unwrap_or_else(|| "Native PLC compilation failed".to_owned())
+        })
     })?;
     // A cell may be connected only to another task or a machine setting.
     // Resolve these alongside scene tags before the device names are applied.
@@ -785,12 +788,9 @@ impl Plc {
         if self.program.uses_motion() || self.module.is_some() {
             return None;
         }
-        let (units, image) = compile_controller(
-            source,
-            &self.config["device"],
-            &self.config,
-            std::iter::empty(),
-        )
+        let (units, image) = kept::aside(|| {
+            compile_controller(source, &self.config["device"], &self.config, std::iter::empty())
+        })
         .ok()?;
         let moved = if layout_key(&image) == self.layout_key {
             None

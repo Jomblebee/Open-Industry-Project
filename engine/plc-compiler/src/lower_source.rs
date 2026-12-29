@@ -1,8 +1,11 @@
 //! Prepare whole graphical bodies and generic functions before the normal
 //! ST passes. A partial lowering is never submitted for execution.
 use crate::lexer::{self, IDENT, KW, STRIDE, eq_ascii};
-use crate::source_build::word;
-use std::collections::HashMap;
+use crate::source_build::{
+    codec::{Reader, Writer},
+    word,
+};
+use std::collections::{HashMap, HashSet};
 
 #[path = "edge_inputs.rs"]
 mod edge_inputs;
@@ -12,15 +15,16 @@ mod motion;
 #[path = "namespace_source.rs"]
 pub(crate) mod namespaces;
 
+#[derive(Clone)]
 struct Change {
     start: u32,
     end: u32,
     original: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Expansion {
-    generated_names: HashMap<String, std::collections::HashSet<String>>,
+    generated_names: HashMap<String, HashSet<String>>,
     pub text: Vec<u16>,
     changes: Vec<Change>,
     subscripts: Vec<(u32, u32)>,
@@ -31,6 +35,56 @@ pub(crate) struct Expansion {
 }
 
 impl Expansion {
+    /// For a program image (source_build/codec.rs). Names and their sets are written sorted.
+    pub(crate) fn write_to(&self, w: &mut Writer) {
+        let mut names: Vec<_> = self.generated_names.iter().collect();
+        names.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        w.list(&names, |w, (name, set)| {
+            w.str(name);
+            w.sorted(set.iter());
+        });
+        w.units(&self.text);
+        w.list(&self.changes, |w, c| {
+            w.u32(c.start);
+            w.u32(c.end);
+            w.u32(c.original);
+        });
+        w.list(&self.subscripts, |w, &(a, b)| {
+            w.u32(a);
+            w.u32(b);
+        });
+        w.units(&self.edges);
+        w.bool(self.functions);
+        w.bool(self.constants);
+        w.list(&self.names, |w, n| w.str(n));
+    }
+
+    pub(crate) fn read_from(r: &mut Reader) -> Option<Self> {
+        Some(Self {
+            generated_names: r
+                .list(8, |r| {
+                    let name = r.str()?;
+                    let set = r.list(4, Reader::str)?.into_iter().collect::<HashSet<_>>();
+                    Some((name, set))
+                })?
+                .into_iter()
+                .collect(),
+            text: r.units()?,
+            changes: r.list(12, |r| {
+                Some(Change {
+                    start: r.u32()?,
+                    end: r.u32()?,
+                    original: r.u32()?,
+                })
+            })?,
+            subscripts: r.list(8, |r| Some((r.u32()?, r.u32()?)))?,
+            edges: r.units()?,
+            functions: r.bool()?,
+            constants: r.bool()?,
+            names: r.list(4, Reader::str)?,
+        })
+    }
+
     pub(crate) fn original_offset(&self, offset: u32) -> u32 {
         let n = self.changes.partition_point(|c| c.start <= offset);
         if n == 0 {

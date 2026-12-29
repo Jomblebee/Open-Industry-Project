@@ -36,6 +36,10 @@ interface Transport {
   transfer?(): void
   /** Have a worker ready for a controller module. The browser starts none while Rust runs. */
   prepareModules?(): Promise<void>
+  /** Free the stopped run and keep its engine for the next one. False when it has to be closed and opened again. */
+  recycle?(): boolean
+  /** Hand the engine a program the page compiled, for the next command. */
+  programImage?(image: Uint8Array<ArrayBuffer>): void
 }
 
 function nativeBreakpoints(config: NonNullable<Start['breakpoints']>) {
@@ -227,6 +231,9 @@ export class NativeWorldSession {
   private start?: Start
   private commands: MainToWorker[] = []
   private ports?: NativePorts
+  private images: Uint8Array<ArrayBuffer>[] = []
+  /** The engine of the last run is open for the next one. */
+  private engineKept = false
   private watch?: ReturnType<typeof nativeWatchPlan>
   /** The Watch layout after each program change. Rust counts the same changes. */
   private plans: ReturnType<typeof nativeWatchPlan>[] = []
@@ -295,6 +302,9 @@ export class NativeWorldSession {
         this.plans = [this.watch]
         this.startPackages = [...this.boundPackages]
         this.opening?.(true)
+        break
+      case 'reused':
+        console.debug('[sim] Reused in the engine', message)
         break
       case 'worldCapabilities':
         if (this.capabilities) {
@@ -400,12 +410,14 @@ export class NativeWorldSession {
     if (message.type === 'start') {
       this.completed.clear()
       this.boundPackages.clear()
-      if (this.route === 'world' || this.route === 'legacy') await this.io.close()
+      if (this.route === 'world') this.engineKept = this.io.recycle?.() === true
+      if (this.route === 'legacy' || (this.route === 'world' && !this.engineKept)) await this.io.close()
       // Stop may have discarded edits queued during the previous deferred start.
       this.layout = message.nativeLayoutId ?? this.layout + 1
       this.start = message
       this.commands = []
       this.ports = undefined
+      this.images = []
       this.watch = undefined
       this.attaching.length = 0
       this.applying.clear()
@@ -422,13 +434,17 @@ export class NativeWorldSession {
       return
     }
     if (message.type === 'runProgram') {
-      const { runs, nativePorts } = message
+      const { runs, nativePorts, programImages = [] } = message
       const local = this.route !== 'legacy' && localPrograms(runs)
       message = local ? recordedProgram({ type: 'runProgram', runs: wireRuns(runs) }) : { type: 'runProgram', runs }
-      if (this.route === 'pending' && nativePorts) this.bindPorts(runs, nativePorts)
+      if (this.route === 'pending') {
+        this.images = programImages
+        if (nativePorts) this.bindPorts(runs, nativePorts)
+      }
       if (this.route === 'world' && local) {
         if (hasModule([message])) await this.io.prepareModules?.()
         this.attaching.push(nativeWatchPlan(runs, nativePorts))
+        this.handImages(programImages)
         return this.io.world({ ...message, nativePorts: nativeTransportPorts(nativePorts) })
       }
     }
@@ -474,6 +490,7 @@ export class NativeWorldSession {
         this.route = 'idle'
         this.commands = []
         this.ports = undefined
+        this.images = []
         this.start = undefined
       } else if (message.type === 'beginStepping') await this.begin()
       else this.commands.push(message)
@@ -569,11 +586,16 @@ export class NativeWorldSession {
     }
   }
 
+  private handImages(images: Uint8Array<ArrayBuffer>[]) {
+    for (const image of images) this.io.programImage?.(image)
+  }
+
   private async begin() {
     const start = this.start!
     const pending = this.commands
-    const ports = this.ports
+    const { ports, images } = this
     this.commands = []
+    this.images = []
     const reason = compatibilityReason(start, pending)
     if (!reason) {
       const b = start.breakpoints
@@ -589,6 +611,7 @@ export class NativeWorldSession {
         if (canCompileScene(start.scene)) {
           const scene = nativeScene(start.scene, true)
           for (const pkg of scene.packages) this.boundPackages.add(pkg.id)
+          this.handImages(images)
           ok = await this.initialize(() => this.io.world({
             type: 'compile', scene, hz: start.hz, commands, ports, recordInputs: !!start.recordInputs, compactIo: true,
           }))
@@ -596,6 +619,7 @@ export class NativeWorldSession {
         // Keep the process and its motion ring when the layout needs the sandbox.
         if (ok === 'bind') {
           const plan = await this.io.prepare(start, commands, ports)
+          if (plan) this.handImages(images)
           ok = !!plan && await this.initialize(() => this.io.initialize(plan))
         }
         if (ok === true) {
@@ -605,8 +629,9 @@ export class NativeWorldSession {
       } catch (error) {
         console.warn('[sim] Rust world unavailable', error)
       }
-      await this.io.close()
     }
+    if (!reason || this.engineKept) await this.io.close()
+    this.engineKept = false
     await this.legacy(reason ? { ...start, compatibilityReason: reason } : start, pending)
   }
 

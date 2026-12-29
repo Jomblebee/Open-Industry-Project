@@ -2,8 +2,11 @@
 //! command, and let the host copy a reply before returning from publish.
 use crate::{
     Project, ProjectPlan, World, compile_scene,
+    kept_layout::{self, KeptLayout},
+    plc::kept,
     presentation::{Presentation, ReviewMotion},
     review::Review,
+    scene::{compile_with_controller, session_controller},
     session::{Output, Session},
 };
 use serde_json::{Value, json};
@@ -125,6 +128,7 @@ struct Worker {
     session: Option<Session<Browser>>,
     review: Option<Review>,
     rest: crate::Rest,
+    layout: KeptLayout,
 }
 
 impl Worker {
@@ -189,7 +193,13 @@ impl Worker {
     fn dispatch(&mut self) -> Result<(), String> {
         let mut msg: Value = serde_json::from_slice(&self.input).map_err(|e| e.to_string())?;
         if let Some(session) = &mut self.session {
-            return session.command(msg);
+            if msg["type"] != "runProgram" {
+                return session.command(msg);
+            }
+            kept::begin();
+            let done = session.command(msg);
+            kept::settle();
+            return done;
         }
         if self.project.is_some() {
             return self.project_command(msg);
@@ -228,12 +238,12 @@ impl Worker {
             };
         }
         let compiled = msg["type"] == "compile";
+        let mut reused = false;
+        kept::begin();
         if compiled {
-            let result = serde_json::from_slice(self.browser.catalog())
-                .map_err(|_| "missing world catalog".to_string())
-                .and_then(|plan| compile_scene(plan, &msg));
-            match result {
-                Ok(plan) => {
+            match self.compile(&msg) {
+                Ok((plan, kept)) => {
+                    reused = kept;
                     msg["plan"] = plan;
                     msg["type"] = "init".into();
                 }
@@ -245,7 +255,41 @@ impl Worker {
         } else if !self.scene.is_null() {
             msg["scene"] = self.scene.take();
         }
-        self.start(msg, compiled)
+        self.start(msg, compiled)?;
+        let programs = kept::settle();
+        Browser::post(json!({"type":"reused","layout":reused,"programs":
+            {"kept":programs.reused,"fromPage":programs.read,"compiled":programs.compiled}}))
+    }
+
+    /// The plan of a scene, and whether its layout was kept from the last run. The controller is
+    /// bound first, since a guided layout depends on the signals it writes.
+    fn compile(&mut self, msg: &Value) -> Result<(Value, bool), String> {
+        let plc = session_controller(msg, msg["commands"].as_array().into_iter().flatten())?;
+        let key = kept_layout::key(msg, plc.outputs.iter())?;
+        if let Some(mut plan) = self.layout.read(&key)? {
+            plan["plc"] = plc.config;
+            return Ok((plan, true));
+        }
+        let catalog = serde_json::from_slice(self.browser.catalog())
+            .map_err(|_| "missing world catalog".to_string())?;
+        let mut plan = compile_with_controller(catalog, msg, plc)?;
+        let config = plan["plc"].take();
+        self.layout.keep(&key, &plan)?;
+        plan["plc"] = config;
+        Ok((plan, false))
+    }
+
+    /// Free a stopped run, so this engine builds the next one as a fresh engine would. The part
+    /// catalog, the layout and the compiled programs stay.
+    fn free_run(&mut self) {
+        let catalog = match self.session.take() {
+            Some(session) => session.into_output().catalog,
+            None => std::mem::take(&mut self.browser.catalog),
+        };
+        let layout = std::mem::take(&mut self.layout);
+        *self = Self::default();
+        self.browser.catalog = catalog;
+        self.layout = layout;
     }
 
     fn start(&mut self, msg: Value, compiled: bool) -> Result<(), String> {
@@ -290,6 +334,18 @@ pub extern "C" fn world_catalog() {
     WORKER.with_borrow_mut(|worker| worker.browser.catalog = std::mem::take(&mut worker.input));
 }
 
+/// The input is a program the page compiled (`Image::export`), for the next command.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_program_image() {
+    WORKER.with_borrow_mut(|worker| kept::give(std::mem::take(&mut worker.input)));
+}
+
+/// Free the stopped run before the next one starts in this engine.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_free_run() {
+    WORKER.with_borrow_mut(Worker::free_run);
+}
+
 fn execute(f: impl FnOnce(&mut Worker) -> Result<(), String>) -> bool {
     match WORKER.with_borrow_mut(f) {
         Ok(()) => true,
@@ -307,7 +363,9 @@ pub extern "C" fn world_project() -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn world_command() -> bool {
-    execute(Worker::dispatch)
+    let done = execute(Worker::dispatch);
+    kept::take_back();
+    done
 }
 
 #[unsafe(no_mangle)]

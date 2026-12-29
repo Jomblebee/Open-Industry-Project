@@ -880,6 +880,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "dlmalloc",
+ "flate2",
  "indexmap",
  "libm",
  "oip-axis",

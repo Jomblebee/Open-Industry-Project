@@ -1008,6 +1008,12 @@ pub struct Session<P> {
 }
 
 impl<P: Output> Session<P> {
+    /// End the run and give back its output, so the same engine can build the next run.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn into_output(self) -> P {
+        self.run.motion
+    }
+
     pub fn start(mut msg: Value, compiled: bool, motion: P) -> Result<Self, String> {
         let plc = msg["plan"]["plc"].is_object();
         if msg["type"] != "init" {

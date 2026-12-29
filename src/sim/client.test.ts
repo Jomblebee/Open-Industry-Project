@@ -7,6 +7,7 @@ import type { PartPackage } from '../core/parts/partPackage'
 import { defaultBuilding } from '../core/scene/scene'
 import { keySetOf, watchNameOf } from '../core/watchKeys'
 import { WATCH_KIND } from '../core/watchTable'
+import { LocalPlcLink } from '../plc/link/plcLink'
 import type { SimulationRuntime, WorkerToMain } from './protocol'
 import { CargoWireEncoder } from './cargoWire'
 
@@ -96,6 +97,40 @@ describe('SimClient frame wire', () => {
       vi.stubGlobal('location', { search: '?world=wasm' })
       client.start(scene, 60, { controllerModule: true })
       expect(client.linkedReplay).toBe(false)
+    } finally { client.dispose() }
+  })
+
+  it('sends a compiled program once to the worker that keeps it, and again to a new worker', async () => {
+    vi.stubGlobal('location', { search: '' })
+    const { client } = await makeClient()
+    const link = (source: string) => new LocalPlcLink(source)
+    const a = 'VAR n : DINT; END_VAR n := n + 1;'
+    const b = 'VAR n : DINT; END_VAR n := n + 2;'
+    const sent = (sources: string[]) => {
+      client.runProgram(sources.map((source, i) => ({ controller: i ? 'c' + i : null, source })), sources.map(link))
+      const message = FakeWorker.last!.messages.at(-1) as { type: string; programImages?: Uint8Array[] }
+      expect(message.type).toBe('runProgram')
+      return message.programImages?.length ?? 0
+    }
+    try {
+      client.start({ version: 4, parts: [] })
+      expect(sent([a])).toBe(1)
+      client.stop()
+      client.start({ version: 4, parts: [] })
+      expect(sent([a])).toBe(0)
+      expect(sent([a, b])).toBe(1)
+      // The engine keeps only the programs of the last attach.
+      expect(sent([b])).toBe(0)
+      expect(sent([a])).toBe(1)
+      client.stop()
+      client.start({ version: 4, parts: [] }, 60, { controllerModule: true })
+      client.stop()
+      client.start({ version: 4, parts: [] })
+      expect(sent([a])).toBe(1)
+      // The desktop compiles in the process that runs the world.
+      vi.stubGlobal('__oipNative', { token: 't' })
+      expect(sent([b])).toBe(0)
+      vi.stubGlobal('__oipNative', undefined)
     } finally { client.dispose() }
   })
 

@@ -15,6 +15,8 @@ interface Exports {
   world_refresh(ageMs: number, intervalMs: number, coarse: 0 | 1): 0 | 1
   world_instance_step(id: number, steps: number): number
   world_instance_motion(id: number): number
+  world_program_image(): void
+  world_free_run(): void
 }
 
 let compiled: Promise<WebAssembly.Module> | undefined
@@ -118,6 +120,13 @@ export async function openWorld(receive: (packet: Uint8Array) => void, now = () 
       if (!guard(() => api.world_project())) throw Error('World project failed')
     },
     command,
+    /** A program the page compiled, for the next command. */
+    programImage(bytes: Uint8Array) {
+      write(bytes)
+      guard(() => api.world_program_image())
+    },
+    /** Free a stopped run, so this engine can build the next one. It keeps the catalog, the layout and the programs. */
+    freeRun: () => guard(() => api.world_free_run()),
     send: (message: object) => command(replayJsonView(message)),
     stepInstance: (id: number, steps: number) => !!guard(() => api.world_instance_step(id, steps)),
     instanceMotion(id: number) {

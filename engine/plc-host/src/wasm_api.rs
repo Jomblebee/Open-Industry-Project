@@ -384,6 +384,7 @@ pub extern "C" fn host_call(id: u32, op: u32) -> *const u8 {
                     *output = msg.into_bytes();
                 }
             }
+            18 => *output = ctrl.export_image(),
             20 => *output = ctrl.capture_motion(),
             21 => {
                 *output = vec![u8::from(ctrl.restore_motion(input))];

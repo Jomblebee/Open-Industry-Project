@@ -83,6 +83,7 @@ export function sourceHash(name, bytes, extra = []) {
   if (name === 'plc-text' || name === 'plc-exchange') crates.push('plc-compiler')
   const sources = crates.flatMap(crate => [
     crate + '/Cargo.toml',
+    ...(existsSync(resolve(dir, crate, 'build.rs')) ? [crate + '/build.rs'] : []),
     ...readdirSync(resolve(dir, crate, 'src'), { recursive: true })
       .filter(file => /\.(rs|wgsl|st)$/.test(file)).map(file => crate + '/src/' + file.replaceAll('\\', '/')).sort(),
   ])
@@ -200,7 +201,7 @@ function world() {
   const imports = WebAssembly.Module.imports(mod)
   const outputs = new Set(WebAssembly.Module.exports(mod).map(e => e.name))
   if (imports.some(i => !['world', 'controller', 'motion'].includes(i.module)) ||
-    ['world_reserve', 'world_catalog', 'world_command', 'world_pump', 'world_refresh', 'world_project', 'world_instance_step', 'world_instance_motion'].some(name => !outputs.has(name)))
+    ['world_reserve', 'world_catalog', 'world_command', 'world_pump', 'world_refresh', 'world_project', 'world_instance_step', 'world_instance_motion', 'world_program_image', 'world_free_run'].some(name => !outputs.has(name)))
     throw Error('Unexpected world module interface')
   const digest = sourceHash('world', bytes)
   if (checking) {

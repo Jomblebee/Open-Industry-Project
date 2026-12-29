@@ -156,7 +156,9 @@ export type MainToWorker =
   // `wired`: the scene's bindings by wiring (plc/wiring.ts wiredBindings), which the main thread works out,
   // since the scene's parts are there
   // `runs`: one for each controller the simulator runs, each its own program (sim/plcGroup.ts)
-  | { type: 'runProgram'; runs: PlcRun[]; nativePorts?: NativePorts }
+  // `programImages`: the programs as the page compiled them, so the browser's engine need not compile them again. It
+  // checks each against the source and compiles a program that has none. Never recorded.
+  | { type: 'runProgram'; runs: PlcRun[]; nativePorts?: NativePorts; programImages?: Uint8Array<ArrayBuffer>[] }
   // `nativePorts`: the memory layout of the changed program, which the page needs once added variables move the others
   | { type: 'applyProgram'; source: string; seq?: number; warm?: boolean; nativePorts?: NativePorts }
   // the scene was rewired while the program runs: bind one controller's anew in place, keeping its state (PlcHost.rebind)

@@ -94,6 +94,22 @@ forces, watch snapshots and array I/O through a real editor session. It
 also [checks a flow pause and live source reload](../e2e/probes/world-handoff.mjs)
 after 90 simulated seconds on the palletizer.
 
+In the browser the linked engine stays open after Stop, and the next Play frees the stopped run
+and starts in the same engine ([webWorld.ts](../src/sim/webWorld.ts) `recycle`). It keeps:
+
+- The [compiled programs](../engine/world/src/plc/kept.rs), until a run asks for other texts. They are
+  kept before their ports are bound, so a change in wiring reuses them.
+- The [layout](../engine/world/src/kept_layout.rs) of the last scene, compressed. Its key is a hash of
+  the scene, the rate and the signals a program or an external driver writes.
+
+The first Play compiles no program either. The page has compiled it already to check the wiring, and
+sends it along (`programImages` in [protocol.ts](../src/sim/protocol.ts)). The engine reads it only
+when the format, the compiler source, the program text and a checksum of the data all match
+([codec.rs](../engine/plc-compiler/src/source_build/codec.rs)). Otherwise it compiles the program itself. A
+run that used a controller module closes the engine, since the module leaves a thread. The desktop runs
+each world in a process of its own and keeps neither.
+[worldReuse.test.ts](../src/sim/worldReuse.test.ts) compares such runs with runs in a fresh engine.
+
 In the linked worker [the host](../src/sim/webWorld.ts) loads the module and
 catalog on demand, delivers messages and sets a timer for the next wake
 requested by Rust. [The PLC bridge](../src/plc/worldController.ts) instantiates
