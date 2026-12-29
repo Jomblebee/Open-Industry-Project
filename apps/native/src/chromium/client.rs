@@ -643,8 +643,14 @@ impl View {
     }
 
     fn popup(&self, browser: Option<&mut Browser>, rect: Option<&Rect>) {
-        let scale = self.bounds.lock().unwrap().scale;
-        if let Some(browser) = browser { self.layer(browser, |layer| layer.overlay.popup(rect, scale)); }
+        let bounds = *self.bounds.lock().unwrap();
+        let Some(browser) = browser else { return };
+        self.layer(browser, |layer| {
+            let scale = bounds.scale;
+            #[cfg(unix)]
+            let scale = layer.overlay.painted_scale(bounds.dips(Area { x: 0, y: 0, ..bounds.page }).width).unwrap_or(scale);
+            layer.overlay.popup(rect, scale)
+        });
     }
 
     fn paint(&self, browser: &Browser, (width, height): (i32, i32),

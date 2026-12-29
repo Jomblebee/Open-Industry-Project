@@ -171,6 +171,13 @@ impl Overlay {
         })
     }
 
+    /// How many pixels Chromium painted for each pixel of the page, which is `page_width` wide. On Wayland it
+    /// paints one, whatever scale the window has, and the compositor enlarges the picture.
+    pub fn painted_scale(&self, page_width: i32) -> Option<f64> {
+        let painted = self.data.lock().unwrap().view_size.0;
+        (painted > 0 && page_width > 0).then(|| f64::from(painted) / f64::from(page_width))
+    }
+
     pub fn popup(&mut self, rect: Option<&Rect>, scale: f64) -> crate::Result<()> {
         let mut guard = self.data.lock().unwrap();
         if let Some(rect) = rect {
@@ -350,6 +357,29 @@ impl Drop for PanelPresenter {
         self.wake.notify();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Chromium paints a page of 1432 x 868 at the scale of the window on X11, and at 1 on Wayland.
+    #[test]
+    fn a_list_opens_at_its_field_in_the_painted_picture() {
+        let rect = Rect { x: 500, y: 450, width: 120, height: 74 };
+        for (hwnd, view, popup, at) in
+            [(-101, (1909, 1157), (160, 99), (667, 600)), (-102, (1432, 868), (120, 74), (500, 450))]
+        {
+            let mut overlay = Overlay::new(hwnd).unwrap();
+            assert_eq!(overlay.painted_scale(1432), None);
+            let pixels = |(w, h): (u32, u32)| vec![0; (w * h * 4) as usize];
+            overlay.paint_pixels(&pixels(view), view, false).unwrap();
+            let scale = overlay.painted_scale(1432).unwrap();
+            overlay.popup(Some(&rect), scale).unwrap();
+            overlay.paint_pixels(&pixels(popup), popup, true).unwrap();
+            assert_eq!(read_frame(hwnd).unwrap().popup.unwrap().0, at);
         }
     }
 }
