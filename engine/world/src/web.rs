@@ -238,6 +238,7 @@ impl Worker {
             };
         }
         let compiled = msg["type"] == "compile";
+        let report = msg["reportReuse"] == true;
         let mut reused = false;
         kept::begin();
         if compiled {
@@ -257,6 +258,9 @@ impl Worker {
         }
         self.start(msg, compiled)?;
         let programs = kept::settle();
+        if !report {
+            return Ok(());
+        }
         Browser::post(json!({"type":"reused","layout":reused,"programs":
             {"kept":programs.reused,"fromPage":programs.read,"compiled":programs.compiled}}))
     }

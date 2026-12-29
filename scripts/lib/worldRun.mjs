@@ -26,7 +26,7 @@ export async function openBrowserWorld(vite, { onFrame, onTagChanges, catalog } 
           const changes = message.type === 'tagChanges' ? message.changes : message.tagChanges
           if (changes) onTagChanges?.(changes)
           if (message.type === type) return message
-          if (!['frame', 'alive', 'tagChanges', 'reused'].includes(message.type)) {
+          if (!['frame', 'alive', 'tagChanges'].includes(message.type)) {
             assert.fail('expected ' + type + ', got ' + message.type + ': ' + (message.reason ?? message.message ?? ''))
           }
         }

@@ -434,7 +434,7 @@ describe('native editor simulation', () => {
     expect(run.preparations).toBe(0)
     expect(opened).toEqual([true])
     const recorded = { type: 'runProgram', runs: [{ ...program.runs[0], wired: { inputs: [], outputs: [] } }] }
-    expect(sent).toEqual([{ type: 'compile', scene, hz: start.hz, commands: [recorded], ports, recordInputs: true, compactIo: true }])
+    expect(sent).toEqual([{ type: 'compile', scene, hz: start.hz, commands: [recorded], ports, recordInputs: true, compactIo: true, reportReuse: true }])
     expect(program.runs[0]).not.toHaveProperty('wired')
   })
 
@@ -546,7 +546,7 @@ describe('native editor simulation', () => {
     expect(opened).toEqual([])
     await send({ type: 'beginStepping' })
     expect(opened).toEqual([true])
-    expect(sent).toEqual([{ type: 'compile', scene: { ...start.scene, packages: [] }, hz: start.hz, commands: initial, recordInputs: true, compactIo: true }])
+    expect(sent).toEqual([{ type: 'compile', scene: { ...start.scene, packages: [] }, hz: start.hz, commands: initial, recordInputs: true, compactIo: true, reportReuse: true }])
     expect(posted[0]).toMatchObject({ type: 'ready', nativeWorld: true })
     const actions: MainToWorker[] = [
       { type: 'setPaused', paused: true }, { type: 'step', steps: 3 }, { type: 'usePart', partId: 'button' },

@@ -18,7 +18,7 @@ async function clock(hz: number, scale: number, origin = 0) {
   const world = await openWorld(bytes => {
     const { message } = readWorldPacket(bytes)
     if (message.type === 'frame') frames.push(message.stepStats.steps)
-    else if (!['ready', 'stepped', 'reused'].includes(message.type)) throw Error(JSON.stringify(message))
+    else if (message.type !== 'ready' && message.type !== 'stepped') throw Error(JSON.stringify(message))
   }, () => now)
   world.catalog(await worldCatalog())
   world.send(start(hz, scale))

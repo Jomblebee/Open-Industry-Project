@@ -613,7 +613,7 @@ export class NativeWorldSession {
           for (const pkg of scene.packages) this.boundPackages.add(pkg.id)
           this.handImages(images)
           ok = await this.initialize(() => this.io.world({
-            type: 'compile', scene, hz: start.hz, commands, ports, recordInputs: !!start.recordInputs, compactIo: true,
+            type: 'compile', scene, hz: start.hz, commands, ports, recordInputs: !!start.recordInputs, compactIo: true, reportReuse: true,
           }))
         }
         // Keep the process and its motion ring when the layout needs the sandbox.
