@@ -265,6 +265,10 @@ impl Shell {
             {
                 attributes = attributes.with_drag_and_drop(false);
             }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                attributes = crate::named(attributes);
+            }
             if bench {
                 // The page has the scale of the test, not the one of the monitor.
                 let page = view.bounds.lock().unwrap().page;

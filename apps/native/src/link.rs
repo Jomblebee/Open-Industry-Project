@@ -91,7 +91,8 @@ fn is_server(text: &str) -> bool {
 }
 
 /// An AppImage and a staged folder have no installer, so the app tells the desktop itself that it
-/// takes these links. The entry follows the app when it moves. The .deb brings an entry of its own.
+/// takes these links, and which name and icon its windows have. The entry follows the app when it
+/// moves. The .deb brings an entry of its own.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn register() {
     const NAME: &str = "org.openindustryproject.native.desktop";
@@ -102,9 +103,14 @@ pub fn register() {
             None => std::env::current_exe().ok()?,
         };
         if exe.with_file_name("release.json").exists() { return None; }
-        let entry = desktop_entry(exe.to_str()?)?;
+        let entry = desktop_entry(exe.to_str()?, &crate::program()?)?;
         let data = std::env::var_os("XDG_DATA_HOME").filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
             .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
+        let icon = data.join("icons/hicolor/512x512/apps").join(ICON).with_extension("png");
+        if !icon.exists() {
+            let _ = std::fs::create_dir_all(icon.parent()?);
+            let _ = std::fs::copy(std::env::current_exe().ok()?.with_file_name("dist/icons/pwa-512x512.png"), &icon);
+        }
         let file = data.join("applications").join(NAME);
         if std::fs::read_to_string(&file).is_ok_and(|old| old == entry) { return None; }
         std::fs::create_dir_all(file.parent()?).ok()?;
@@ -117,12 +123,17 @@ pub fn register() {
     }
 }
 
+/// The icon that the .deb installs has this name too.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+const ICON: &str = "open-industry-project";
+
+/// `window` is the name that the app gives its windows.
 /// None for a path that would need the format's escapes.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn desktop_entry(exe: &str) -> Option<String> {
-    if exe.contains(|c: char| "\"`$\\%".contains(c) || c.is_control()) { return None; }
+fn desktop_entry(exe: &str, window: &str) -> Option<String> {
+    if [exe, window].iter().any(|text| text.contains(|c: char| "\"`$\\%".contains(c) || c.is_control())) { return None; }
     Some(format!(
-        "[Desktop Entry]\nType=Application\nName=Open Industry Project\nExec=\"{exe}\" %u\nNoDisplay=true\nMimeType=x-scheme-handler/openindustry;\n"
+        "[Desktop Entry]\nType=Application\nName=Open Industry Project\nExec=\"{exe}\" %u\nIcon={ICON}\nStartupWMClass={window}\nNoDisplay=true\nMimeType=x-scheme-handler/openindustry;\n"
     ))
 }
 
@@ -183,8 +194,10 @@ mod tests {
 
     #[test]
     fn the_linux_entry_quotes_the_program() {
-        assert!(desktop_entry("/opt/Open Industry/oip-native").unwrap().contains("\nExec=\"/opt/Open Industry/oip-native\" %u\n"));
-        assert_eq!(desktop_entry("/opt/a\"b"), None);
-        assert_eq!(desktop_entry("/opt/a\nExec=x"), None);
+        let entry = desktop_entry("/opt/Open Industry/oip-native", "oip-native").unwrap();
+        assert!(entry.contains("\nExec=\"/opt/Open Industry/oip-native\" %u\n"));
+        assert!(entry.contains("\nStartupWMClass=oip-native\n"));
+        assert_eq!(desktop_entry("/opt/a\"b", "a"), None);
+        assert_eq!(desktop_entry("/opt/a\nExec=x", "a"), None);
     }
 }

@@ -162,7 +162,7 @@ collaboration server's address. It refuses a command line on which a link is fol
 | | What registers `openindustry` |
 | --- | --- |
 | Windows | The [installer](../apps/native/packaging/installer.nsh) or the [MSIX manifest](../scripts/native-package.mjs). A staged build that was not installed gets no links. |
-| Linux | The `.deb`. An AppImage or a staged build does it itself at each start: a desktop entry in `~/.local/share/applications` and `xdg-mime`. |
+| Linux | The `.deb`. An AppImage or a staged build does it itself at each start: a desktop entry in `~/.local/share/applications` and `xdg-mime`. The entry also gives the window its name and icon in the dock. |
 | macOS | `CFBundleURLTypes` in the [app bundle](../scripts/lib/nativeCef.mjs). |
 
 `e2e/verify-native-links.mjs` runs the button's code in a browser and gives the links to the app.
