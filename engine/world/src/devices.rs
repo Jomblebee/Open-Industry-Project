@@ -405,6 +405,17 @@ impl Device {
         Some(u64::MAX)
     }
 
+    /// All the device reads of the cargo is whether its zones hold any.
+    pub(super) fn asks_occupied(&self) -> bool {
+        self.presence.is_none()
+            && self.sink.is_none()
+            && self.components.iter().all(|c| match &c.op {
+                Operation::Zone(port) => port.asks_occupied(),
+                Operation::Logic(_) | Operation::Source { .. } => true,
+                _ => false,
+            })
+    }
+
     /// The script reads this part's own signal by name.
     pub(super) fn reads_own(&self, name: &str) -> bool {
         self.io.local.contains_key(name)

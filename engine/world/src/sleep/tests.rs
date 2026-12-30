@@ -1134,3 +1134,55 @@ fn copies_that_share_a_signal_a_controller_reads_stay_awake() {
     }
     assert!(before.as_f64() > Some(2.));
 }
+
+/// Three copies of a gate that only asks whether its zone holds cargo, beside a belt that never stops, and one
+/// that counts. A case is in the zone for about 1.1 s of each 2 s, and moves on every step of it.
+#[test]
+fn a_part_that_asks_only_whether_its_zone_is_taken_sleeps_while_a_case_moves_through() {
+    let gate = |id: &str, port: &str| {
+        let kind = if port == "countTagParam" { "int" } else { "bool" };
+        let script = format!(
+            "oip Gate {{ output held: {kind} = \"Held\"; component zoneSensor {{ zone: \"area\", {port}: \"held\" }}; }}"
+        );
+        json!({"id":id,"name":id,"behavior":script,"geometry":{"kind":"rig","joints":[],"links":[
+            {"name":"housing","offset":[0,0.9,0],"shape":{"kind":"box","size":[0.1,0.1,0.1]}},
+            {"name":"area","offset":[0,0.2,0],"shape":{"kind":"frame"},"zone":{"size":[1,0.6,1.5]}}]}})
+    };
+    let doc = case_line(
+        json!([gate("asks", "presentTagParam"), gate("counts", "countTagParam")]),
+        &[
+            over("a", "asks", 2.),
+            over("b", "asks", 2.),
+            over("c", "asks", 3.),
+            over("n", "counts", 2.),
+            json!({"id":"end","type":"part","packageId":"oip.despawner","position":[5,0,0],"rotationY":0,"params":{}}),
+        ],
+    );
+    let mut pair = Pair::new(&doc, 100);
+    let (mut slept, mut changes, mut last) = ([0; 2], 0, false);
+    for step in 0..1500 {
+        pair.step();
+        let held = pair.tag("a", "Held") == true;
+        assert_eq!(held, pair.tag("b", "Held") == true);
+        assert_eq!(held, pair.tag("n", "Held").as_f64() > Some(0.));
+        changes += u32::from(held != last);
+        last = held;
+        // The zone is 1 m long about x = 2 and holds a case whose centre is in it. The part read it one step ago.
+        let centre = |edge: f64| {
+            let boxes = &pair.resting.cargo.boxes;
+            boxes.iter().any(|b| (f64::from(b.pose[0]) - 2.).abs() < edge)
+        };
+        assert!(!held || centre(0.53), "nothing is there on step {step}");
+        assert!(held || !centre(0.47), "a case is there on step {step}");
+        if held {
+            for (n, id) in slept.iter_mut().zip(["a", "n"]) {
+                *n += u32::from(asleep(&pair.resting, id));
+            }
+        }
+    }
+    assert!((8..=16).contains(&changes), "{changes} changes");
+    assert!(slept[0] > 300, "slept {} steps with a case in the zone", slept[0]);
+    // The count is read again whenever the case moves. It can fall asleep after a visit and wake before the next.
+    assert!(slept[1] * 3 < slept[0], "{slept:?}");
+    pair.same_state();
+}

@@ -556,7 +556,7 @@ impl World {
         let world = self.contact_id();
         let bus = &mut self.bus;
         bus.sleep.wake_due(self.steps);
-        bus.sleep.sense(&self.cargo, self.steps);
+        bus.sleep.sense(world, &self.cargo, &mut self.grid, self.steps);
         bus.begin_step();
         self.components.wake.started.clear();
         let mut from = 0;
@@ -686,7 +686,7 @@ impl World {
                 bus.tag_revision = bus.tag_revision.wrapping_add(1);
             }
             if bus.sleep.stale(&self.cargo) {
-                bus.sleep.sense(&self.cargo, self.steps);
+                bus.sleep.sense(world, &self.cargo, &mut self.grid, self.steps);
             }
             if bus.sleep.able(i) && stamp == self.cargo.stamp() {
                 bus.rest(i, p, self.steps, &self.cargo);

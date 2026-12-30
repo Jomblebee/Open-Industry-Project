@@ -98,6 +98,9 @@ struct Zone {
     watching: Option<Vec<u32>>,
     #[serde(skip)]
     collected: Option<Vec<usize>>,
+    /// A magazine reads what it collects.
+    #[serde(skip)]
+    kept: bool,
     #[serde(skip)]
     role: ZoneRole,
     #[serde(skip)]
@@ -172,6 +175,29 @@ impl Grid {
             self.revision += 1;
             bridge::grid(world, self.revision as f64, changed);
         }
+    }
+}
+
+/// A zone without its part, for parts that sleep beside cargo.
+#[derive(Clone)]
+pub(crate) struct Place(Zone);
+
+impl Place {
+    /// Two zones with the same key hold the same cargo.
+    pub fn key(&self) -> [u64; 13] {
+        let z = &self.0;
+        let [a, b, c, d] = z.inv.unwrap_or_default();
+        let turned = f64::from(u8::from(z.inv.is_some()) * 2 + u8::from(z.overlap));
+        [z.cx, z.cy, z.cz, z.hx, z.hy, z.hz, z.cos, z.sin, a, b, c, d, turned].map(f64::to_bits)
+    }
+
+    /// Whether any cargo is in the zone now, by the query its part would make.
+    pub fn occupied(&self, world: usize, cargo: &Cargo, grid: &mut Grid) -> bool {
+        grid.refresh(world, cargo);
+        let z = &self.0;
+        let n = z.query(world, grid.radius);
+        bridge::with_buffers(world, |b| b.rows[..n].iter().any(|&row| z.contains(&cargo.boxes[row as usize])))
+            .unwrap_or(false)
     }
 }
 
@@ -490,6 +516,23 @@ impl Sensors {
         beams.chain(zones).chain(cells).collect()
     }
 
+    /// The zones and whether each holds cargo, when they are all this part senses. None when something else reads
+    /// them, or reads more than that.
+    pub(super) fn occupied_zones(&self) -> Option<Vec<(Place, bool)>> {
+        if self.has_beams() || self.weighs() {
+            return None;
+        }
+        self.zones
+            .iter()
+            .map(|z| {
+                let alone = matches!(z.role, ZoneRole::None) && !z.outlet && !z.kept && z.watching.is_none();
+                let rows = z.collected.as_ref().filter(|_| alone)?;
+                let place = Place(Zone { name: String::new(), collected: None, ..z.clone() });
+                Some((place, !rows.is_empty()))
+            })
+            .collect()
+    }
+
     pub(super) fn has_beams(&self) -> bool {
         !self.beams.is_empty()
     }
@@ -555,6 +598,13 @@ impl Sensors {
             .position(|z| z.name == name)
             .ok_or_else(|| format!("Missing zone {name}"))?;
         self.zones[i].collected.get_or_insert_default();
+        Ok(i)
+    }
+
+    /// Collects a zone that a magazine reads.
+    pub(super) fn keep_zone(&mut self, name: &str) -> Result<usize, String> {
+        let i = self.collect_zone(name)?;
+        self.zones[i].kept = true;
         Ok(i)
     }
 

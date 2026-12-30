@@ -202,6 +202,15 @@ impl ZonePort {
         }
     }
 
+    /// It reads only whether any cargo at all is in the zone.
+    pub fn asks_occupied(&self) -> bool {
+        matches!(&self.action, Action::Read(read) if read.product.is_empty()
+            && read.mark.is_empty()
+            && read.kind.is_none()
+            && read.count.name.is_empty()
+            && read.age.name.is_empty())
+    }
+
     /// The same cargo and signals would leave everything as it is. The age of an
     /// item grows with time, and an effect acts on every step it is on.
     pub fn still(&self) -> bool {

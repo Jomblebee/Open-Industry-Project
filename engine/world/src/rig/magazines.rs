@@ -132,12 +132,12 @@ impl Rig {
                 outlet: b
                     .outlet
                     .as_deref()
-                    .map(|name| sensors.collect_zone(name))
+                    .map(|name| sensors.keep_zone(name))
                     .transpose()?,
                 intake: b
                     .intake
                     .as_deref()
-                    .map(|name| sensors.collect_zone(name))
+                    .map(|name| sensors.keep_zone(name))
                     .transpose()?,
                 held: vec![0; n],
                 closed: vec![0; n],

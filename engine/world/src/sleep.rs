@@ -5,12 +5,14 @@
 //!
 //! The run must be the same as one that visits every part. The parts still
 //! run in scene order, and a sleeping part's published signals stay on the bus.
+use crate::sensors::Grid;
 use crate::{Behavior, Cargo, Part, World};
 use oip_signals::Subscriptions;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use watch::Watch;
 
+mod places;
 pub(crate) mod watch;
 
 const AWAKE: u64 = u64::MAX;
@@ -83,6 +85,7 @@ pub(crate) struct Sleep {
     keeping: usize,
     asleep: usize,
     watch: Watch,
+    places_held: places::Places,
     /// Sleeping outlets whose displayed rate still falls as time passes.
     outlets: Vec<usize>,
     /// Sleeping conveyors whose encoders count. A woken one stays until it is
@@ -157,6 +160,7 @@ impl Sleep {
         self.until[part] = AWAKE;
         self.asleep -= 1;
         self.watch.remove(part);
+        self.places_held.remove(part);
         self.outlets.retain(|&p| p != part);
         for pin in self.kept[part].drain(..) {
             self.keeper[pin] = 0;
@@ -190,9 +194,13 @@ impl Sleep {
     /// Wake the parts that sense a product that changed. The loop compares
     /// again after each part that changes one, since a later part sees it in
     /// the same step.
-    pub fn sense(&mut self, cargo: &Cargo, step: u64) {
+    pub fn sense(&mut self, world: usize, cargo: &Cargo, grid: &mut Grid, step: u64) {
         if !self.watch.is_empty() {
+            self.places_held.refresh();
             for part in self.watch.compare(cargo) {
+                if self.places_held.same(part, world, cargo, grid) {
+                    continue;
+                }
                 if step - self.since[part] <= BUSY {
                     self.hold[part] = step + BUSY;
                 }
@@ -325,6 +333,11 @@ impl crate::bus::Bus {
             return;
         }
         self.sleep.sleep(row, step, steps);
+        if device.asks_occupied()
+            && let Some(zones) = part.sensors.occupied_zones()
+        {
+            self.sleep.places_held.add(row, zones);
+        }
         self.sleep.watch.add(row, part.sensors.areas(), part.sensors.weighs(), cargo);
         if let Some(drive) = part.drive.as_ref().filter(|_| counts) {
             self.sleep.counters.retain(|&p| p != row);
