@@ -147,9 +147,9 @@ fn a_declined_step_becomes_one_contact_integration_with_the_same_run_history() {
     assert!(run.world().is_guided());
     let saved = run.checkpoint().unwrap();
     for (ticks, hash, plc) in [
-        (1, 1096476079, 332231523),
-        (1, -168713739, -1096759172),
-        (69, -1160273582, -1104854547),
+        (1, 1445424476, 332231523),
+        (1, 2026527367, -1096759172),
+        (69, -1204205048, -1104854547),
     ] {
         run.step(ticks).unwrap();
         assert!(run.world().guided_steps() > 0);
@@ -167,7 +167,7 @@ fn a_declined_step_becomes_one_contact_integration_with_the_same_run_history() {
             "checks":[{"at":5,"tag":"BeltRun","equals":true}]
         }))
         .unwrap();
-    assert_eq!(result["final"]["world"], 702524259, "{result}");
+    assert_eq!(result["final"]["world"], 337154629, "{result}");
     assert_eq!(result["final"]["plc"], 186689847);
 }
 
@@ -178,22 +178,22 @@ fn review_and_branch_keep_their_solver_when_crossing_the_last_lane() {
     let start = json!({"type":"forceTag","name":"Start","value":true});
     let stop = json!({"type":"forceTag","name":"Start","value":false});
     let log = json!({
-        "physics":"industrial", "end":360, "finalWorld":-1160273582,
+        "physics":"industrial", "end":360, "finalWorld":-1204205048,
         "inputs":[{"step":30,"input":start},{"step":36,"input":stop}],
-        "checks":[{"step":300,"world":-431257383,"plc":-1692458355},{"step":360,"world":-1160273582,"plc":-1104854547}]
+        "checks":[{"step":300,"world":719285801,"plc":-1692458355},{"step":360,"world":-1204205048,"plc":-1104854547}]
     });
     let mut review = crate::review::Review::default();
     let mut ask = |cmd| review.command(cmd, CATALOG);
     let (end, _) = ask(json!({"type":"review", "step":360, "plan":plan, "scene":scene, "log":log}));
-    assert_eq!(end["checkpoint"]["world"], -1160273582, "{end}");
+    assert_eq!(end["checkpoint"]["world"], -1204205048, "{end}");
     let (prior, _) = ask(json!({"type":"seek","step":289}));
-    assert_eq!(prior["checkpoint"]["world"], -1015158312, "{prior}");
+    assert_eq!(prior["checkpoint"]["world"], -1459862695, "{prior}");
     let (start, _) = ask(json!({"type":"branchStart","step":289}));
     assert_eq!(start["type"], "branchFrame", "{start}");
     let (branch, poses) = ask(json!({"type":"branchAdvance","steps":11}));
     assert_eq!(branch["step"], 300, "{branch}");
     let (sample, original) = ask(json!({"type":"seek","step":300}));
-    assert_eq!(sample["checkpoint"]["world"], -431257383, "{sample}");
+    assert_eq!(sample["checkpoint"]["world"], 719285801, "{sample}");
     assert!(!poses.is_empty());
     assert_eq!(poses, original);
 }

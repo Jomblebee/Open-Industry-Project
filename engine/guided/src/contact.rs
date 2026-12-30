@@ -146,7 +146,14 @@ fn apply(body: &mut Case, impulse: V, torque: f64, inertia: f64) {
     body.spin += torque * inertia;
 }
 
+/// Added to a case's support while a contact pushes on it.
+const PUSHED: f64 = 2.;
+
 impl Constraint {
+    fn pushes(&self) -> bool {
+        self.normal.x != 0. || self.normal.y != 0. || self.tangent != 0.
+    }
+
     // A release into a blocked lane can overlap a previous case by most
     // of its height. Remove the overlap without adding kinetic energy.
     fn separate(&self, rows: &mut [Case]) {
@@ -631,9 +638,22 @@ fn planar(
             }
         }
         average_slip(contacts.rows.as_mut_slice(), rows, h);
+        for c in contacts.rows.as_mut_slice().iter().filter(|c| c.pushes()) {
+            for slot in [c.a, c.b] {
+                if slot != STATIC && rows[slot].support < PUSHED {
+                    rows[slot].support += PUSHED;
+                }
+            }
+        }
         next = span.tail;
         while next != span.stop {
             let body = &mut rows[next - 1];
+            if body.support >= PUSHED {
+                body.support -= PUSHED;
+            } else if body.pin == 0. {
+                // Nothing pushed on it. A free fall moves at the average speed of the step.
+                body.y += 0.5 * GRAVITY * h * h;
+            }
             advance_body(body, h);
             quiet &= (body.support == 0. || belt.traction(joins, body.s).stopped())
                 && body.v * body.v + body.vy * body.vy + radius_sq * body.spin * body.spin

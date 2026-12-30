@@ -3,6 +3,15 @@
 //! commanded step. A fast move in one cell does not widen every other query.
 use super::*;
 
+/// A load faster than this, in m/s, has its own path swept.
+const FAST: f32 = 2.;
+
+/// The space a ride keeps free of the other loads. It allows for the fastest load that is not swept,
+/// not for the fastest one in the scene, so a load on one line cannot change a ride on another.
+pub(super) fn clearance(dt: f32) -> f32 {
+    FAST * dt + 0.002
+}
+
 impl Factory {
     fn mark_sweep(&self, h: BodyKey, margin: f32, dt: f32, blocked: &mut Vec<Option<SurfaceKey>>) {
         let Some(body) = self.world.bodies.get(h) else {
@@ -61,7 +70,6 @@ impl Factory {
 
     pub(super) fn ride_clearance(&mut self, dt: f32) -> (f32, bool) {
         let mut riders_only = true;
-        let mut max_squared = 0_f32;
         let mut moves = std::mem::take(&mut self.transport.commanded);
         // The original entries also need their CCD margins cleared
         // after solving. Only the fast bodies appended here are scratch.
@@ -71,14 +79,11 @@ impl Factory {
         for (h, b) in self.active_bodies() {
             let riding = self.transport.get(b.key.0).is_some();
             riders_only &= riding;
-            let squared = b.linear.length_squared();
-            if b.is_dynamic() && (squared > 4. || b.angular.length_squared() > 0.04) {
+            if b.is_dynamic() && (b.linear.length_squared() > FAST * FAST || b.angular.length_squared() > 0.04) {
                 moves.push(h);
-            } else if b.is_dynamic() || riding {
-                max_squared = max_squared.max(squared);
             }
         }
-        let clearance = max_squared.sqrt() * dt + 0.002;
+        let clearance = clearance(dt);
         for &h in &moves {
             self.mark_sweep(h, clearance + 9.81 * dt * dt, dt, &mut blocked);
         }

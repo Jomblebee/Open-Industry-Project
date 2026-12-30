@@ -154,13 +154,15 @@ impl SurfaceKey {
 pub(super) struct Surfaces {
     slots: Vec<Option<Surface>>,
     vacant: Vec<SurfaceKey>,
+    /// How many surfaces were ever added.
+    added: u64,
 }
 
 impl Surfaces {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             slots: Vec::with_capacity(capacity),
-            vacant: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -198,6 +200,8 @@ impl Surfaces {
             k
         });
         s.key = key;
+        s.age = self.added;
+        self.added += 1;
         self.slots[key.0 as usize] = Some(s);
         key
     }

@@ -686,8 +686,9 @@ impl Rig {
             let g = &mut m.grips[i];
             let (held, width) =
                 cargo.grip(part, &g.name, &mut g.port, g.closed, bytemuck::cast(pose))?;
+            // A load just taken is set to the hand on the next step, also when the hand stands still.
+            g.revision = if held && !g.held { u64::MAX } else { cargo.grip_revision };
             g.held = held;
-            g.revision = cargo.grip_revision;
             g.width = width;
         }
         Ok(())

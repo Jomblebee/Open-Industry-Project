@@ -282,6 +282,7 @@ impl Rig {
         for mag in &mut self.magazines {
             let link = self.poses[mag.link];
             let moved = self.moved_last || mag.grip_revision != cargo.grip_revision;
+            let mut taken = false;
             for i in 0..mag.grips.len() {
                 // An empty, closed hand keeps looking for new stock. A parked
                 // hand that still holds its item needs no physics writes.
@@ -304,9 +305,11 @@ impl Rig {
                     mag.closed[i] != 0,
                     bytemuck::cast(pose),
                 )?;
+                // As with a hand, a load just taken is set to its place on the next step.
+                taken |= held && mag.held[i] == 0;
                 mag.held[i] = held as u8;
             }
-            mag.grip_revision = cargo.grip_revision;
+            mag.grip_revision = if taken { u64::MAX } else { cargo.grip_revision };
         }
         Ok(())
     }

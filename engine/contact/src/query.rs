@@ -77,15 +77,23 @@ impl Factory {
         })
     }
 
+    /// The surfaces whose own bounds meet these, oldest first. The tree's order and the margins of its
+    /// boxes depend on the whole scene, and must not decide what a load meets or which deck it takes.
     pub(super) fn surfaces_in<'a>(
         &'a self,
         exclude: Option<BodyKey>,
         bounds: &'a Aabb,
     ) -> impl Iterator<Item = (SurfaceKey, &'a Surface)> {
-        self.tree.intersect_aabb(bounds).filter_map(move |leaf| {
-            let (s, key) = self.world.colliders.leaf(leaf)?;
-            (s.enabled && Some(s.parent) != exclude).then_some((key, s))
-        })
+        let mut found: smallvec::SmallVec<[(SurfaceKey, &Surface); 16]> = self
+            .tree
+            .intersect_aabb(bounds)
+            .filter_map(|leaf| {
+                let (s, key) = self.world.colliders.leaf(leaf)?;
+                (s.enabled && Some(s.parent) != exclude && s.compute_aabb().intersects(bounds)).then_some((key, s))
+            })
+            .collect();
+        found.sort_unstable_by_key(|(_, s)| s.age);
+        found.into_iter()
     }
 
     pub fn ray(

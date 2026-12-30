@@ -382,8 +382,9 @@ impl Strips {
             half: [hx as f64, hy as f64],
             friction: material.friction as f64,
         };
+        // Loads in a stack share one x. Their ids depend on which slots the rest of the scene left free.
         self.group
-            .sort_unstable_by(|a, b| b.p.x.total_cmp(&a.p.x).then(a.id.cmp(&b.id)));
+            .sort_unstable_by(|a, b| b.p.x.total_cmp(&a.p.x).then_with(|| f.world.age(a.body).cmp(&f.world.age(b.body))));
         self.solver.clear();
         // The body table stores f32 poses. In a flush row preserve the
         // centre of a load straddling a join. Rounding that position from

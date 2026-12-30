@@ -28,6 +28,23 @@ fn deck(f: &mut Factory) -> u32 {
     )
 }
 
+fn fixed_plate(f: &mut Factory, at: Vector, half: Vector, rot: Rotation, mu: f32) -> u32 {
+    f.insert(Body {
+        kind: Motion::Fixed,
+        pose: Pose::from_parts(at, rot),
+        layer: 0,
+        friction: mu,
+        restitution: 0.,
+        mass: 1.,
+        pieces: vec![Piece {
+            local: Pose::IDENTITY,
+            shape: Geometry::Box(half.to_array()),
+            facet: 0,
+        }],
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_mass_change_wakes_a_sleeping_load_and_scales_its_inertia() {
     let mut f = Factory::new(false);
@@ -1169,6 +1186,32 @@ fn falling_pair_transmits_a_stop_in_the_same_step() {
 }
 
 #[test]
+fn a_carton_falls_the_same_beside_another_as_alone() {
+    // The second carton is close enough to be moved as one group with the first, which rides the deck.
+    for gap in [0.004, 0.01, 0.015] {
+        let mut f = Factory::new(false);
+        powered_test_belt(&mut f);
+        let half = Vector::splat(0.2);
+        let first = block(&mut f, Motion::Dynamic, Vector::Y * 0.2, half);
+        for _ in 0..60 {
+            f.step(1. / 120.);
+        }
+        let x = f.state(first).unwrap().position[0];
+        let start = 0.3;
+        let second = block(&mut f, Motion::Dynamic, Vector::new(x - 0.4 - gap, start, 0.), half);
+        let mut grouped = false;
+        for n in 1..=16 {
+            f.step(1. / 120.);
+            let t = f64::from(n) / 120.;
+            let y = f64::from(f.state(second).unwrap().position[1]);
+            assert!((y - (f64::from(start) - 0.5 * 9.81 * t * t)).abs() < 1e-5, "gap {gap}, step {n}: {y}");
+            grouped |= f.riding(second);
+        }
+        assert!(grouped, "gap {gap}: the falling carton was never part of a group");
+    }
+}
+
+#[test]
 fn free_fall_uses_the_same_trajectory_at_every_tick_rate() {
     for hz in [30, 60, 75, 120, 144, 240] {
         let mut f = Factory::new(false);
@@ -1990,7 +2033,7 @@ fn a_loose_carton_does_not_creep_on_a_sliding_one() {
         }
         for id in ids {
             let h = f.handle(id).unwrap();
-            f.world.bodies[h].linear = Vector::X * 2.;
+            f.world.bodies[h].linear = Vector::X * 4.;
         }
         for _ in 0..(2. * hz) as usize {
             f.step(1. / hz);
@@ -2357,4 +2400,75 @@ fn a_query_finds_every_body_right_up_to_its_edge() {
         }
     }
     assert!(missed.is_empty(), "{} missed, first {:?}", missed.len(), missed[0]);
+}
+
+/// Cartons on two belts that overlap and pull apart, with a deck beside a busy line or alone.
+/// Returns the first line's states after each step.
+fn overlapping_belts(busy: bool) -> Vec<String> {
+    let mut f = Factory::new(false);
+    let drives = f.reserve_drives(2);
+    for (row, (x, z)) in [(0.6, 0.), (0.5, 0.25)].into_iter().enumerate() {
+        let t = &mut drives[row];
+        (t[0], t[1], t[3], t[8], t[10]) = (1., x, z, 1., 1.);
+    }
+    let mut far = Vec::new();
+    if busy {
+        for i in 0..24 {
+            let at = Vector::new(40. + i as f32, -0.05, -20.);
+            fixed_plate(&mut f, at, Vector::new(0.6, 0.05, 1.), Rotation::IDENTITY, 0.2);
+        }
+        for i in 0..12 {
+            let at = Vector::new(41. + 1.5 * i as f32, 0.1, -20.);
+            far.push(block(&mut f, Motion::Dynamic, at, Vector::splat(0.1)));
+        }
+    }
+    let half = Vector::new(1.5, 0.05, 0.5);
+    for (row, x) in [(0, 0.), (1, 2.8)] {
+        let belt = fixed_plate(&mut f, Vector::new(x, -0.05, 0.), half, Rotation::from_rotation_y(0.05 * x), 0.6);
+        f.register_deck(belt, row, 1);
+    }
+    let mut ids = Vec::new();
+    let mut out = Vec::new();
+    for tick in 0..720 {
+        if tick % 60 == 7 && tick < 480 {
+            // Freeing a place just before the first line adds a carton gives that carton the place.
+            if let Some(id) = far.pop() {
+                assert!(f.remove(id));
+            }
+            for z in [-0.12, 0.12] {
+                let pose = Pose::from_parts(Vector::new(-1.1, 0.12, z), Rotation::from_rotation_y(0.2 * z));
+                ids.push(load(&mut f, Geometry::Box([0.12, 0.1, 0.1]), pose, 2., 0.5, 0.));
+            }
+        }
+        if busy && tick % 60 == 30 {
+            let at = Vector::new(60., 1.5, -20.);
+            far.insert(0, block(&mut f, Motion::Dynamic, at, Vector::splat(0.1)));
+        }
+        f.step(DT);
+        out.push(format!("{:?}", ids.iter().map(|&id| f.state(id).map(|s| (s.position, s.rotation, s.linear, s.angular))).collect::<Vec<_>>()));
+    }
+    out
+}
+
+#[test]
+fn a_line_moves_the_same_alone_and_beside_a_busy_one() {
+    let (alone, beside) = (overlapping_belts(false), overlapping_belts(true));
+    assert_ne!(alone[100], alone[700], "the cartons must move");
+    assert_eq!(alone.iter().zip(&beside).position(|(a, b)| a != b), None);
+}
+
+#[test]
+fn a_query_finds_a_body_anywhere_within_its_margin() {
+    let at = |x: f32| Aabb::from_half_extents(Vector::X * x, Vector::splat(0.1));
+    let mut tree = Bvh::new();
+    for i in 0..32 {
+        tree.insert(at(i as f32), i);
+    }
+    for i in 0..32 {
+        query::track(&mut tree, at(i as f32 + 0.02), i);
+        // Within the margin, so the leaf stays as it is.
+        query::track(&mut tree, at(i as f32 + 0.024), i);
+        let edge = Aabb::from_half_extents(Vector::X * (i as f32 + 0.123), Vector::splat(0.0005));
+        assert!(tree.intersect_aabb(&edge).any(|leaf| leaf == i), "{i}");
+    }
 }

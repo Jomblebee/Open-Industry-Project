@@ -134,6 +134,10 @@ struct Work {
     handles: Vec<BodyKey>,
     indices: Vec<usize>,
     candidates: Vec<(SurfaceKey, SurfaceKey)>,
+    /// The moving bodies, each with its age.
+    moving: Vec<(u64, BodyKey)>,
+    /// The surfaces near one of them.
+    found: Vec<u32>,
     swept: Vec<Aabb>,
     descent: Vec<f32>,
     /// Horizontal velocity a faster neighbour could pass on, or zero.
@@ -243,7 +247,13 @@ impl Work {
         let tree = &mut f.tree;
         // Query both endpoints of motion. A crossing between two moving
         // objects need not overlap either object's initial bounds.
-        for (h, b) in f.world.bodies.moving() {
+        // By age, as the pairs below. The order decides which load passes its push on first.
+        let mut moving = std::mem::take(&mut self.moving);
+        moving.clear();
+        moving.extend(f.world.bodies.moving().map(|(h, _)| (w.age(h), h)));
+        moving.sort_unstable();
+        for &(_, h) in &moving {
+            let b = &w.bodies[h];
             if !b.enabled || b.held || b.parcel.is_some() {
                 continue;
             }
@@ -280,6 +290,9 @@ impl Work {
                 }
             }
         }
+        self.moving = moving;
+        let queried = self.handles.len();
+        let mut found = std::mem::take(&mut self.found);
         let mut cursor = 0;
         loop {
             let row = if cursor < self.handles.len() {
@@ -294,11 +307,7 @@ impl Work {
             let b = &w.bodies[h];
             let down = self.descent[row];
             let push = self.push[row];
-            let lead = if push == Vector::ZERO {
-                self.step.bodies[row].velocity.linear.with_y(0.)
-            } else {
-                push
-            };
+            let own = self.step.bodies[row].velocity.linear.with_y(0.);
             for &ca in b.colliders() {
                 let a = &w.colliders[ca];
                 if !a.enabled {
@@ -320,7 +329,11 @@ impl Work {
                     bounds.mins += shift.min(Vector::ZERO);
                     bounds.maxs += shift.max(Vector::ZERO);
                 }
-                for leaf in tree.intersect_aabb(&bounds) {
+                // The tree gives its leaves in an order that depends on the whole scene.
+                found.clear();
+                found.extend(tree.intersect_aabb(&bounds));
+                found.sort_unstable_by_key(|&leaf| w.colliders.leaf(leaf).map(|(s, _)| s.age));
+                for &leaf in &found {
                     let Some((other, cb)) = w.colliders.leaf(leaf) else {
                         continue;
                     };
@@ -339,10 +352,14 @@ impl Work {
                     {
                         continue;
                     }
+                    // The spare room of a box in the tree depends on when it was last moved, and must
+                    // not decide which loads a push reaches.
+                    let moves = self.indices.get(index(k)).is_some_and(|&j| j < queried);
+                    let space = if moves { self.swept[key(cb) as usize] } else { other.compute_aabb() };
+                    if !bounds.intersects(&space) {
+                        continue;
+                    }
                     if target.is_dynamic() && target.sleeping {
-                        if !bounds.intersects(&other.compute_aabb()) {
-                            continue;
-                        }
                         self.row(k, w, dt);
                     }
                     // A load hit from above may reach a support beyond its own
@@ -363,16 +380,20 @@ impl Work {
                     }
                     // A pusher or a fast load can close several gaps of a row in
                     // one step. Let each load ahead look as far as the one
-                    // behind it could drive it.
-                    if target.is_dynamic() && lead != Vector::ZERO {
+                    // behind it could drive it. The fastest push wins, so that neither the
+                    // order of the loads nor the jitter of one at rest decides.
+                    for lead in [own, push] {
+                        if !target.is_dynamic() || lead == Vector::ZERO {
+                            continue;
+                        }
                         let j = self.row(k, w, dt);
-                        let known = if self.push[j] == Vector::ZERO {
-                            self.step.bodies[j].velocity.linear.with_y(0.)
-                        } else {
-                            self.push[j]
-                        };
+                        let known = self.step.bodies[j].velocity.linear.with_y(0.);
                         let ahead = target.center_of_mass() - b.center_of_mass();
-                        if ahead.dot(lead) > 0. && (lead - known).dot(lead) > 0.05 * lead.length() {
+                        let rank = |v: Vector| (v.length_squared(), v.x, v.z);
+                        if ahead.dot(lead) > 0.
+                            && (lead - known).dot(lead) > 0.05 * lead.length()
+                            && rank(lead) > rank(self.push[j])
+                        {
                             self.push[j] = lead;
                             if j < cursor {
                                 self.rescan.push(j);
@@ -380,12 +401,15 @@ impl Work {
                         }
                     }
                     self.candidates
-                        .push(if key(ca) < leaf { (ca, cb) } else { (cb, ca) });
+                        .push(if a.age < other.age { (ca, cb) } else { (cb, ca) });
                 }
             }
         }
+        self.found = found;
+        // By age, not by slot. A removal anywhere in the scene frees a slot for the next product, and
+        // slot order would let it change which of two touching products is solved first.
         self.candidates
-            .sort_unstable_by_key(|&(a, b)| (key(a), key(b)));
+            .sort_unstable_by_key(|&(a, b)| (w.colliders[a].age, w.colliders[b].age));
         self.candidates.dedup();
     }
 
@@ -731,11 +755,12 @@ impl Work {
                 };
                 let center = patch.center(ra.mass);
                 let key = [key(ca), key(cb), face.pieces[0], face.pieces[1]];
-                let warm = previous
-                    .binary_search_by_key(&key, |s| s.key)
-                    .ok()
-                    .map(|ix| &previous[ix])
-                    .filter(|r| {
+                // Two loads can meet on two faces, which have one key.
+                let first = previous.partition_point(|s| s.key < key);
+                let warm = previous[first..]
+                    .iter()
+                    .take_while(|s| s.key == key)
+                    .find(|r| {
                         r.ids == ids
                             && r.normal.dot(n) > 0.999
                             && r.center.distance_squared(center) < 0.0009

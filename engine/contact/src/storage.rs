@@ -13,6 +13,11 @@ pub(super) struct Storage {
 }
 
 impl Storage {
+    /// The order in which bodies were added, which does not change when a slot is reused.
+    pub fn age(&self, h: BodyKey) -> u64 {
+        self.bodies[h].colliders().first().map_or(0, |&c| self.colliders[c].age)
+    }
+
     pub fn new(capacity: usize) -> Self {
         Self {
             bodies: Bodies::with_capacity(capacity),
@@ -180,6 +185,8 @@ impl Solid {
 #[derive(Clone)]
 pub(super) struct Surface {
     pub key: SurfaceKey,
+    /// Order of creation. A slot is reused, an age is not.
+    pub age: u64,
     pub parent: BodyKey,
     pub local: Pose,
     pub pose: Pose,
@@ -205,6 +212,7 @@ impl Surface {
     ) -> Self {
         Self {
             key: SurfaceKey::invalid(),
+            age: 0,
             parent,
             local,
             pose: local,

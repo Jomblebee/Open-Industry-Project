@@ -631,7 +631,7 @@ impl Factory {
             return false;
         }
         let (clearance, riders_only) = match speed_squared {
-            Some(speed) => (speed.sqrt() * dt + 0.002, true),
+            Some(_) => (sweep::clearance(dt), true),
             None => self.ride_clearance(dt),
         };
         // Reuse clear space only if the prior and current ticks contain
@@ -642,7 +642,8 @@ impl Factory {
             unchanged,
         });
         let mut transport = std::mem::take(&mut self.transport.candidates);
-        transport.sort_unstable_by_key(|(id, _)| *id);
+        // Stable, so that a load on two decks keeps the same one whatever else is in the list.
+        transport.sort_by_key(|&(id, _)| (self.handle(id).map(|h| self.world.age(h)), id));
         transport.dedup_by_key(|(id, _)| *id);
         let mut waiting = Vec::new();
         if self.divide.active {
