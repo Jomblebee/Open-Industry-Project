@@ -74,7 +74,10 @@ curl -fsS "https://$DOMAIN/healthz"
 ```
 
 Look for an active service, a health response with `ok: true` and a successful
-WebSocket upgrade (HTTP 101) in the deploy output. To inspect logs, run
+WebSocket upgrade (HTTP 101) in the deploy output. The health response also carries a
+`fingerprint` of the running code. `node scripts/check-collab-deployed.mjs` compares it with
+`server/` in your checkout, and the website's deploy does the same and shows a warning when
+the server is behind. To inspect logs, run
 `ssh "$HOST" 'sudo journalctl -u oip-collab -f'`.
 
 ## 5. Connect the editor

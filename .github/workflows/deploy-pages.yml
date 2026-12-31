@@ -128,6 +128,12 @@ jobs:
         # (docs/cdn-runbook.md).
         run: node scripts/edge-bench.mjs ${{ steps.deploy.outputs.deployment-url }}
 
+      - name: Check that the collab server is up to date
+        # Only a warning: this workflow deploys the website, and a person deploys the collab server (server/DEPLOY.md).
+        run: node scripts/check-collab-deployed.mjs
+        env:
+          VITE_COLLAB_URL: wss://collab.openindustryproject.org
+
       - name: Summary
         run: |
           echo "### Cloudflare Pages deployment" >> $GITHUB_STEP_SUMMARY

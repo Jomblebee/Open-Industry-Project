@@ -31,7 +31,7 @@
 //   - a room's owner token (roomOwners.mjs): the browser that shared a project may close its room, which is then
 //     deleted and refused, so Stop sharing makes its links stop working, and may ask everyone to watch its run
 //     (the spotlight); an editor of the room can do neither
-//   - GET /healthz for uptime monitoring
+//   - GET /healthz for uptime monitoring, with the fingerprint of the running code (fingerprint.mjs)
 //   - /assets/<sha256>: the bytes of parts' embedded models, so a room's document carries only their hashes
 //     (assets.mjs: public GET by hash, PUT only with a room edit secret, capped per file and per IP per hour, and
 //     swept daily once no stored room or snapshot names them)
@@ -56,6 +56,7 @@ import {
   readMessageHead,
 } from './guards.mjs'
 import { createAssetStore } from './assets.mjs'
+import { serverFingerprint } from './fingerprint.mjs'
 import { LiveRelay, MAX_SNAPSHOT_CHARS } from './liveRelay.mjs'
 import { handleRoomMessage, ROOM_PREFIX } from './roomOwners.mjs'
 import { BadRequest, COMMENT_PREFIX, CommentRate, MAX_REQUEST_BYTES, parseCommentRequest, writeVisitorComment } from './visitorComments.mjs'
@@ -67,6 +68,8 @@ const port = Number(process.env.PORT ?? 1234)
 // (or ::) only for a box with no proxy in front.
 const host = process.env.HOST ?? '127.0.0.1'
 const database = process.env.DB_PATH ?? 'collab.sqlite'
+// Read once at the start: a deploy that unpacked new files but did not restart still runs the old code.
+const fingerprint = serverFingerprint()
 
 // limits - generous for legitimate use (a heavy scene with embedded GLB packages is a
 // few MB), tight enough that a vandal can't fill the disk or hog the box
@@ -604,6 +607,7 @@ const server = new Server({
           ok: true,
           uptimeSec: Math.round((Date.now() - startedAt) / 1000),
           openDocs: instance.documents.size,
+          fingerprint,
         }),
       )
       throw null // handled - skip Hocuspocus's default responder

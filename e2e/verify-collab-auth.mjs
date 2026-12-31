@@ -13,6 +13,7 @@
 // Run: node e2e/verify-collab-auth.mjs
 /* global process, console, setTimeout, fetch */
 import { startCollabServer } from './_collabServer.mjs'
+import { serverFingerprint } from '../server/fingerprint.mjs'
 import { createHash } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -234,7 +235,7 @@ try {
 
   // --- 7. healthz
   const health = await fetch(`http://localhost:${port}/healthz`).then((r) => r.json())
-  check('healthz responds ok', health.ok === true && typeof health.openDocs === 'number', JSON.stringify(health))
+  check('healthz responds ok', health.ok === true && typeof health.openDocs === 'number' && health.fingerprint === serverFingerprint(), JSON.stringify(health))
 
   editor.provider.destroy()
   viewer.provider.destroy()
