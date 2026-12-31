@@ -16,6 +16,8 @@ mod update;
 mod viewport;
 
 use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::path::Path;
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::{COLORREF, HWND},
@@ -31,6 +33,8 @@ use winit::{
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::{Icon, Theme},
 };
+#[cfg(all(unix, not(target_os = "macos")))]
+use winit::{platform::wayland::WindowAttributesExtWayland, window::WindowAttributes};
 use winit::{
     dpi::{LogicalSize, PhysicalPosition},
     event_loop::ActiveEventLoop,
@@ -152,6 +156,10 @@ impl Options {
                 .with_clip_children(false)
                 .with_drag_and_drop(false);
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            attributes = named(attributes);
+        }
         if bench {
             attributes = attributes.with_position(PhysicalPosition::new(-18000, -18000));
         } else if let Some(position) = self.placement.position {
@@ -253,6 +261,21 @@ fn set_icon(window: &Window) {
 
 #[cfg(unix)]
 fn set_icon(_window: &Window) {}
+
+/// The program's file name. The desktop entry with this name has the window's title and icon in the dock.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn program() -> Option<String> {
+    Path::new(&env::args_os().next()?).file_name()?.to_str().map(str::to_owned)
+}
+
+/// Winit names an X11 window after the program by itself, but leaves a Wayland window without a name.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn named(attributes: WindowAttributes) -> WindowAttributes {
+    match program() {
+        Some(name) => attributes.with_name(name.clone(), name),
+        None => attributes,
+    }
+}
 
 /// The box belongs to the window, which takes no input until the answer.
 fn ask(window: &Window, text: &str, choice: bool, warning: bool) -> bool {
